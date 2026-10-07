@@ -243,7 +243,13 @@ bool sendHeartbeat() {
   req["uptime"] = (long)(millis() / 1000);
   req["freeHeap"] = (long)ESP.getFreeHeap();
   req["rssi"] = WiFi.RSSI();
-  
+  // The address on the clock's own LAN: the only way into its web UI, and on
+  // a customer's network nobody knows it (wordclock.local does not resolve on
+  // Android, the portal's external IP only names the house). An address at
+  // this beat, not an identifier: DHCP moves it. The portal stores 0.0.0.0
+  // as NULL. See portal/sql/030.
+  req["localIp"] = WiFi.localIP().toString();
+
   // Grid variant
   const GridVariantInfo* gridInfo = getGridVariantInfo(getActiveGridVariant());
   if (gridInfo && gridInfo->key) {
