@@ -8,6 +8,7 @@
 // this suite adds is the NVS half: what a clock does with the keys it finds at
 // boot, in particular the ones bootstrap wrote in the factory.
 #include "../../src/phrase_rules.cpp"
+#include "../../src/phrase_rules_de.cpp"
 #include "../../src/grid_variants/de_50x50_v1.cpp"
 #include "../../src/grid_variants/nl_105x105_logo_v1.cpp"
 #include "../../src/grid_variants/nl_20x20_v1.cpp"

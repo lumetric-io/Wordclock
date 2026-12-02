@@ -13,6 +13,7 @@
 #include "../../src/time_mapper.cpp"
 
 // The German variant under test. Its rule tables come along with it.
+#include "../../src/phrase_rules_de.cpp"
 #include "../../src/grid_variants/de_50x50_v1.cpp"
 
 // Runs the phrase engine against the German plate instead of the Dutch test
