@@ -258,7 +258,8 @@ bool sendHeartbeat() {
 
   // Language, dialect and — the one that matters for the rollout — who chose
   // the language. Arming the display gate is only safe once no device in the
-  // fleet still reports langSrc "default".
+  // fleet still reports langSrc "default". Clocks provisioned by a bootstrap
+  // that stores the plate language report "factory" from their first beat.
   req["lang"] = LanguageSettings::activeLanguage();
   req["dialect"] = LanguageSettings::activeDialect();
   req["langSrc"] = LanguageSettings::sourceName();

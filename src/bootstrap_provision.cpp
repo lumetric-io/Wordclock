@@ -1,9 +1,11 @@
 #include "bootstrap_provision.h"
 
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include "language_nvs.h"
 #include "log.h"
 #include "ota_updater.h"
 #include "fs_compat.h"
@@ -23,12 +25,18 @@ extern WebServer server;
 // All current per-device firmwares share the same WiFiManager portal SSID
 // (AP_NAME in src/config.h). Kept as a per-product field so a future product
 // can override it without touching the bootstrap UI.
+//
+// The last column is the set of front plates the product is sold with. It has
+// to match the grids in products/<id>/product.json — the bootstrap build
+// checks that (tools/check_bootstrap_languages.py), because a language listed
+// here but missing from the product build would be written to NVS and then
+// ignored by a clock that falls back to its build default.
 const BootstrapProduct kBootstrapProducts[] = {
-  {"nextgen-mini",         "Wordclock Mini",          "Compact 11x11 grid",       "Wordclock_AP"},
-  {"nextgen-30x30",        "Wordclock 30x30",         "11x11 grid, 30x30 cm",     "Wordclock_AP"},
-  {"nextgen-50x50",        "Wordclock 50x50",         "11x11 grid, 50x50 cm",     "Wordclock_AP"},
-  {"nextgen-logo-55x50",   "Wordclock Logo 55x50",    "11x11 grid + logo strip",  "Wordclock_AP"},
-  {"nextgen-logo-105x105", "Wordclock Logo 105x105",  "20x20 grid + logo",        "Wordclock_AP"},
+  {"nextgen-mini",         "Wordclock Mini",          "Compact 11x11 grid",       "Wordclock_AP", {"nl"}},
+  {"nextgen-30x30",        "Wordclock 30x30",         "11x11 grid, 30x30 cm",     "Wordclock_AP", {"nl"}},
+  {"nextgen-50x50",        "Wordclock 50x50",         "11x11 grid, 50x50 cm",     "Wordclock_AP", {"nl", "de"}},
+  {"nextgen-logo-55x50",   "Wordclock Logo 55x50",    "11x11 grid + logo strip",  "Wordclock_AP", {"nl"}},
+  {"nextgen-logo-105x105", "Wordclock Logo 105x105",  "20x20 grid + logo",        "Wordclock_AP", {"nl"}},
 };
 const size_t kBootstrapProductCount =
   sizeof(kBootstrapProducts) / sizeof(kBootstrapProducts[0]);
@@ -41,6 +49,7 @@ volatile BootstrapState g_state = BootstrapState::Idle;
 String g_statusMessage;
 String g_selectedProduct;
 String g_selectedChannel;
+String g_selectedLanguage;
 TaskHandle_t g_provisionTask = nullptr;
 // Byte-level progress within the current phase. Both reset to 0 on phase
 // transition; total stays 0 outside download phases. ESP32 size_t is
@@ -73,6 +82,50 @@ bool isValidProductId(const String& id) {
     if (id == kBootstrapProducts[i].id) return true;
   }
   return false;
+}
+
+const BootstrapProduct* findProduct(const String& id) {
+  for (size_t i = 0; i < kBootstrapProductCount; ++i) {
+    if (id == kBootstrapProducts[i].id) return &kBootstrapProducts[i];
+  }
+  return nullptr;
+}
+
+size_t languageCount(const BootstrapProduct& product) {
+  size_t n = 0;
+  while (n < kBootstrapMaxLanguages && product.languages[n]) ++n;
+  return n;
+}
+
+bool productHasLanguage(const BootstrapProduct& product, const String& lang) {
+  for (size_t i = 0; i < languageCount(product); ++i) {
+    if (lang == product.languages[i]) return true;
+  }
+  return false;
+}
+
+// Record which plate is mounted, for the product firmware to find on its
+// first boot (LanguageSettings::begin()).
+//
+// Written before the install rather than after it: installProductFirmware()
+// reboots on success and never returns, so there is no "after". A failed
+// install therefore leaves the keys behind, which is harmless — bootstrap
+// never reads them, and the next attempt overwrites them. That is also why
+// every provisioning writes, single-language products included: a chip being
+// re-provisioned must not keep the language of whatever it was before.
+//
+// The dialect is cleared, not chosen. It belongs to one plate, so a leftover
+// from a previous life could name a reading this plate does not have; and how
+// the customer says "viertel elf" is not something the factory can know.
+bool writeFactoryLanguage(const String& lang) {
+  Preferences prefs;
+  if (!prefs.begin(LanguageNvs::NS_DISPLAY, false)) return false;
+  const bool ok =
+      prefs.putString(LanguageNvs::KEY_LANG, lang) > 0 &&
+      prefs.putString(LanguageNvs::KEY_SOURCE, LanguageNvs::SRC_FACTORY) > 0;
+  prefs.remove(LanguageNvs::KEY_DIALECT);
+  prefs.end();
+  return ok;
 }
 
 bool isValidChannel(const String& ch) {
@@ -149,6 +202,10 @@ void handleProducts() {
     o["label"]       = kBootstrapProducts[i].label;
     o["description"] = kBootstrapProducts[i].description;
     o["ap_name"]     = kBootstrapProducts[i].apName;
+    JsonArray langs = o["languages"].to<JsonArray>();
+    for (size_t l = 0; l < languageCount(kBootstrapProducts[i]); ++l) {
+      langs.add(kBootstrapProducts[i].languages[l]);
+    }
   }
   String out;
   serializeJson(doc, out);
@@ -209,8 +266,35 @@ void handleProvisionStart() {
     return;
   }
 
+  // The language of the mounted plate. A product sold with one plate needs no
+  // answer; one sold with several has no safe default, so a missing `lang`
+  // is refused rather than guessed — guessing is how a German plate would
+  // leave the factory spelling Dutch.
+  const BootstrapProduct* product = findProduct(productId);
+  String lang = server.hasArg("lang") ? server.arg("lang") : String();
+  if (lang.length() == 0 && languageCount(*product) == 1) {
+    lang = product->languages[0];
+  }
+  if (lang.length() == 0) {
+    server.send(400, "text/plain", "missing 'lang' argument: this product ships with more than one front plate");
+    return;
+  }
+  if (!productHasLanguage(*product, lang)) {
+    server.send(400, "text/plain", "language not available for this product");
+    return;
+  }
+  if (!writeFactoryLanguage(lang)) {
+    // Refuse to install: carrying on would ship a clock on its build default
+    // with nothing on screen to say the language step was skipped.
+    setState(BootstrapState::Failed, "Could not store the plate language");
+    server.send(500, "text/plain", "failed to store the plate language");
+    return;
+  }
+  logInfo(String("[bootstrap] plate language '") + lang + "' stored for " + productId);
+
   g_selectedProduct = productId;
   g_selectedChannel = channel;
+  g_selectedLanguage = lang;
   // Pre-roll state shown until installProductFirmware emits its first
   // phase (fetching-channels → downloading-fs → downloading-firmware →
   // applying). Reusing FetchingChannels here is honest about what happens
@@ -242,6 +326,7 @@ void handleProvisionStart() {
   doc["state"] = stateName(g_state);
   doc["product"] = productId;
   doc["channel"] = channel;
+  doc["lang"] = lang;
   String out;
   serializeJson(doc, out);
   server.send(202, "application/json", out);
@@ -260,6 +345,7 @@ void handleSelfUpdateStart() {
   // only" character of the bootstrap firmware).
   g_selectedProduct = "nextgen-bootstrap";
   g_selectedChannel = "stable";
+  g_selectedLanguage = "";
   g_bytesDone = 0;
   g_bytesTotal = 0;
   setState(BootstrapState::FetchingChannels, "Checking for bootstrap update…");
@@ -291,6 +377,7 @@ void handleProvisionStatus() {
   doc["message"] = g_statusMessage;
   doc["product"] = g_selectedProduct;
   doc["channel"] = g_selectedChannel;
+  doc["lang"] = g_selectedLanguage;
   doc["bytes_done"] = (uint32_t)g_bytesDone;
   doc["bytes_total"] = (uint32_t)g_bytesTotal;
   String out;
@@ -307,6 +394,7 @@ BootstrapState bootstrapState() { return g_state; }
 String bootstrapStatusMessage() { return g_statusMessage; }
 String bootstrapSelectedProduct() { return g_selectedProduct; }
 String bootstrapSelectedChannel() { return g_selectedChannel; }
+String bootstrapSelectedLanguage() { return g_selectedLanguage; }
 size_t bootstrapBytesDone() { return g_bytesDone; }
 size_t bootstrapBytesTotal() { return g_bytesTotal; }
 

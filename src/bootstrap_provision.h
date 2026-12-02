@@ -24,11 +24,21 @@ enum class BootstrapState : uint8_t {
 // on their phone, the new firmware has booted. The bootstrap can't probe
 // the device directly because per-device firmware does its own fresh Wi-Fi
 // enrollment (no credential handoff from bootstrap, by design).
+//
+// `languages` lists the front plates this product is sold with, as ISO codes,
+// nullptr-terminated. Bootstrap writes the operator's pick to NVS before the
+// install (see writeFactoryLanguage()), so the clock boots in the language of
+// the plate mounted on it. It must name exactly the languages the product
+// compiles in: tools/check_bootstrap_languages.py fails the bootstrap build
+// when it disagrees with products/<id>/product.json.
+constexpr size_t kBootstrapMaxLanguages = 4;
+
 struct BootstrapProduct {
   const char* id;
   const char* label;
   const char* description;
   const char* apName;
+  const char* languages[kBootstrapMaxLanguages + 1];
 };
 
 extern const BootstrapProduct kBootstrapProducts[];
@@ -39,6 +49,7 @@ BootstrapState bootstrapState();
 String bootstrapStatusMessage();
 String bootstrapSelectedProduct();
 String bootstrapSelectedChannel();
+String bootstrapSelectedLanguage();
 size_t bootstrapBytesDone();
 size_t bootstrapBytesTotal();
 

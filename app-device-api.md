@@ -134,9 +134,13 @@ product, not of the app — never hardcode the list.
 - `active` — what is rendering right now.
 - `stored` — what is in NVS. Differs from `active` only between a POST and the
   reboot that carries it out.
-- `source` — `default` \| `user` \| `migrated`. `default` means nobody has
-  chosen and the build's first plate is rendering; `migrated` means the field
-  migration pinned this device to the language it already spoke.
+- `source` — `default` \| `user` \| `migrated` \| `factory`. `default` means
+  nobody has chosen and the build's first plate is rendering; `migrated` means
+  the field migration pinned this device to the language it already spoke;
+  `factory` means bootstrap stored the language of the plate mounted in the
+  factory. A POST to this endpoint always turns it into `user`. Treat an
+  unknown value as "chosen by something newer than this client", not as an
+  error.
 - `setupComplete` — `source != "default"`. Reported now; nothing is gated on it
   yet (see the phasing note below).
 
