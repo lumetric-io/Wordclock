@@ -295,10 +295,19 @@
           <p id="productError" class="help err"></p>
         </section>
 
-        <!-- Step 2 — channel (revealed by sliding the track) -->
+        <!-- Step 2 — plate language (only when the product ships with more
+             than one front plate) and channel. Revealed by sliding the track. -->
         <section class="step" id="stepChannel">
+          <div id="languageBlock" class="hidden" style="margin-bottom: 32px;">
+            <header class="step-head">
+              <span class="step-num">02</span>
+              <h2 class="step-title">Front plate</h2>
+            </header>
+            <p class="help">Which plate is mounted on this clock? Read the top row of letters.</p>
+            <div id="languageOptions" class="cards" style="margin-top: 12px;"></div>
+          </div>
           <header class="step-head">
-            <span class="step-num">02</span>
+            <span class="step-num" id="channelStepNum">02</span>
             <h2 class="step-title">Channel</h2>
           </header>
           <p class="help" id="channelHint">Probing channels…</p>
@@ -342,6 +351,9 @@
       productError: document.getElementById('productError'),
       stepsTrack: document.getElementById('stepsTrack'),
       stepChannel: document.getElementById('stepChannel'),
+      languageBlock: document.getElementById('languageBlock'),
+      languageOptions: document.getElementById('languageOptions'),
+      channelStepNum: document.getElementById('channelStepNum'),
       channelHint: document.getElementById('channelHint'),
       channelOptions: document.getElementById('channelOptions'),
       channelError: document.getElementById('channelError'),
@@ -381,6 +393,7 @@
     const state = {
       product: null,        // selected product id
       channel: null,        // selected channel
+      lang: null,           // language of the mounted front plate
       channels: {},         // map: channel name → fw_version (populated after selectProduct)
       productsById: {},     // id → product metadata (ap_name, label, …)
       selfUpdating: false,  // true: bootstrap-self-update flow (different terminus copy)
@@ -415,10 +428,65 @@
       });
     }
 
+    // How the operator recognises a plate: by the words in its top row, not
+    // by a language name. Unknown codes fall back to the bare code so a newer
+    // firmware table never leaves an option unlabelled.
+    const PLATES = {
+      nl: { name: 'Dutch',   reads: 'HET IS' },
+      de: { name: 'German',  reads: 'ES IST' },
+      en: { name: 'English', reads: 'IT IS' },
+    };
+
+    function productLanguages(id) {
+      const meta = state.productsById[id] || {};
+      return Array.isArray(meta.languages) ? meta.languages : [];
+    }
+
+    // A product sold with one plate has nothing to ask: its language is sent
+    // along silently. With several plates there is deliberately no
+    // preselection — a default here is a German plate shipped spelling Dutch.
+    function renderLanguages(id) {
+      const langs = productLanguages(id);
+      els.languageOptions.innerHTML = '';
+      if (langs.length <= 1) {
+        state.lang = langs.length === 1 ? langs[0] : null;
+        els.languageBlock.classList.add('hidden');
+        els.channelStepNum.textContent = '02';
+        return;
+      }
+      state.lang = null;
+      els.languageBlock.classList.remove('hidden');
+      els.channelStepNum.textContent = '03';
+      langs.forEach(code => {
+        const plate = PLATES[code] || { name: code, reads: '' };
+        const row = document.createElement('label');
+        row.className = 'channel-row';
+        row.innerHTML =
+          '<input type="radio" name="plateLang" value="' + code + '">' +
+          '<span class="name">' + plate.name + '</span>' +
+          '<span class="hint">' + (plate.reads ? 'starts with ' + plate.reads : code) + '</span>';
+        row.querySelector('input').addEventListener('change', () => {
+          state.lang = code;
+          updateInstallButton();
+        });
+        els.languageOptions.appendChild(row);
+      });
+    }
+
+    function needsLanguage() {
+      return productLanguages(state.product).length > 1;
+    }
+
+    function updateInstallButton() {
+      els.installBtn.disabled =
+        !state.product || !state.channel || (needsLanguage() && !state.lang);
+    }
+
     async function selectProduct(id, cardEl) {
       state.product = id;
       state.channel = null;
       state.channels = {};
+      renderLanguages(id);
       els.productCards.querySelectorAll('.card').forEach(c => c.classList.remove('selected'));
       cardEl.classList.add('selected');
       els.channelHint.textContent = 'Probing channels…';
@@ -498,17 +566,18 @@
           const radios = els.channelOptions.querySelectorAll('input[name="channel"]');
           radios.forEach(r => { r.checked = false; });
           state.channel = null;
-          els.installBtn.disabled = true;
+          updateInstallButton();
           return;
         }
       }
       state.channel = ch;
-      els.installBtn.disabled = false;
+      updateInstallButton();
     }
 
     // Back to step 1
     els.backBtn.addEventListener('click', () => {
       state.channel = null;
+      state.lang = null;
       els.stepsTrack.classList.remove('show-channel');
       els.installBtn.disabled = true;
       // Match the forward transition: scroll to the top of the steps area
@@ -521,11 +590,14 @@
 
     async function startProvision() {
       if (!state.product || !state.channel) return;
+      if (needsLanguage() && !state.lang) return;
       const fwVersion = state.channels[state.channel] || '';
       const versionLine = fwVersion ? '\nVersion: ' + fwVersion : '';
+      const plate = PLATES[state.lang] || { name: state.lang };
+      const plateLine = needsLanguage() ? '\nFront plate: ' + plate.name : '';
       const ok = window.confirm(
         'Install ' + state.product + ' (' + state.channel + ') on this device?' +
-        versionLine + '\n\n' +
+        versionLine + plateLine + '\n\n' +
         'The device will download firmware and UI, then reboot. Do not power off.'
       );
       if (!ok) return;
@@ -540,6 +612,7 @@
         const params = new URLSearchParams();
         params.set('product', state.product);
         params.set('channel', state.channel);
+        if (state.lang) params.set('lang', state.lang);
         const res = await fetch('/api/provision/start?' + params.toString(), { method: 'POST' });
         if (!res.ok) {
           const text = await res.text();

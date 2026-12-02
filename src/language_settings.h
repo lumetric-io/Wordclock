@@ -8,8 +8,11 @@
 // Which language the clock speaks, and who decided that
 // ---------------------------------------------------------------------------
 // The front plate is physical: a clock with a German plate showing Dutch words
-// spells nonsense. So the language cannot be a factory setting or a guess — it
-// is chosen once, by the person who can see the plate.
+// spells nonsense. So the language cannot be a build setting or a guess — it
+// is chosen by a person who can see the plate. In the factory that is the
+// operator: bootstrap writes the language of the mounted plate just before it
+// installs the product (bootstrap_provision.cpp), so the clock tells the time
+// correctly out of the box. The customer can still change it afterwards.
 //
 // Stored in NVS namespace "wc_display":
 //   lang      ISO code, e.g. "nl" / "de"
@@ -26,7 +29,8 @@ namespace LanguageSettings {
 enum class Source : uint8_t {
   Default,   // nothing stored — the build's first variant is rendering
   User,      // a person chose, via setup or the API
-  Migrated   // pinned by the field migration, see pinExistingDeviceIfNeeded()
+  Migrated,  // pinned by the field migration, see pinExistingDeviceIfNeeded()
+  Factory    // written by bootstrap for the plate mounted in the factory
 };
 
 // Reads NVS and applies the stored language + dialect to grid_layout. Call
@@ -43,7 +47,7 @@ const char* storedLanguage();
 const char* storedDialect();
 
 Source source();
-const char* sourceName();  // "default" | "user" | "migrated"
+const char* sourceName();  // "default" | "user" | "migrated" | "factory"
 
 // True once anyone has made a choice. Fase 1b gates the display on this; in
 // 1a nothing calls it except the API and the tests.

@@ -2,23 +2,26 @@
 
 #include <Preferences.h>
 
+#include "language_nvs.h"
 #include "log.h"
 
 namespace {
 
-constexpr const char* NS_DISPLAY = "wc_display";
+// Shared with bootstrap, which writes the factory choice — see language_nvs.h.
+using LanguageNvs::KEY_DIALECT;
+using LanguageNvs::KEY_LANG;
+using LanguageNvs::KEY_SOURCE;
+using LanguageNvs::NS_DISPLAY;
+using LanguageNvs::SRC_DEFAULT;
+using LanguageNvs::SRC_FACTORY;
+using LanguageNvs::SRC_MIGRATED;
+using LanguageNvs::SRC_USER;
+
 constexpr const char* NS_SYSTEM = "wc_system";
-constexpr const char* KEY_LANG = "lang";
-constexpr const char* KEY_DIALECT = "dialect";
-constexpr const char* KEY_SOURCE = "lang_src";
 
 // Marker for the one-shot field migration. Versioned because a future
 // migration may need to revisit the same decision with better evidence.
 constexpr const char* KEY_PIN_MARKER = "lang_pin_v1";
-
-constexpr const char* SRC_DEFAULT = "default";
-constexpr const char* SRC_USER = "user";
-constexpr const char* SRC_MIGRATED = "migrated";
 
 String g_storedLanguage;
 String g_storedDialect;
@@ -27,6 +30,7 @@ LanguageSettings::Source g_source = LanguageSettings::Source::Default;
 LanguageSettings::Source parseSource(const String& s) {
   if (s == SRC_USER) return LanguageSettings::Source::User;
   if (s == SRC_MIGRATED) return LanguageSettings::Source::Migrated;
+  if (s == SRC_FACTORY) return LanguageSettings::Source::Factory;
   return LanguageSettings::Source::Default;
 }
 
@@ -34,6 +38,7 @@ const char* sourceKey(LanguageSettings::Source s) {
   switch (s) {
     case LanguageSettings::Source::User: return SRC_USER;
     case LanguageSettings::Source::Migrated: return SRC_MIGRATED;
+    case LanguageSettings::Source::Factory: return SRC_FACTORY;
     default: return SRC_DEFAULT;
   }
 }
