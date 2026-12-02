@@ -281,8 +281,11 @@ check_prerequisites() {
     fi
     print_success "Git repository detected"
     
-    # Check for uncommitted changes
-    if [[ -n $(git status -s) ]]; then
+    # Check for uncommitted changes. The docs submodule is left out: it sits on
+    # its own branch, ahead of the commit this repo records, as a matter of
+    # course. Counting it made this warning fire on every release, which
+    # taught everyone to answer "y" without reading it.
+    if [[ -n $(git status -s --ignore-submodules=all) ]]; then
         print_warning "You have uncommitted changes"
         read -p "Continue anyway? (y/N): " -n 1 -r || true
         echo
@@ -981,8 +984,11 @@ commit_version_change() {
     
     cd "$PROJECT_ROOT"
     
-    # Check if there are changes to commit
-    if [[ -z $(git status -s) ]]; then
+    # Check if there are changes to commit. Submodules are ignored here too:
+    # the bump commit never stages them, so a moved docs pointer is not a
+    # change this step could commit, and counting it kept this branch (the
+    # "version already committed" re-run path) from ever being taken.
+    if [[ -z $(git status -s --ignore-submodules=all) ]]; then
         print_info "Working tree is clean (no changes to commit)"
         
         # Check if this version was already committed
