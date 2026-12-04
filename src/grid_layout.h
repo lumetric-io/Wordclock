@@ -18,6 +18,7 @@ enum class GridVariant : uint8_t {
   NL_20x20_V1 = 8,
   NL_105x105_LOGO_V1 = 10,
   DE_50x50_V1 = 11,
+  DE_80x40_V1 = 12,
 };
 
 struct GridVariantInfo {

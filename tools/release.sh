@@ -48,13 +48,13 @@ OTA_ROOT="${OTA_ROOT:-$PROJECT_ROOT/dist/ota-stage}"
 export OTA_ROOT
 SUDO_MODE="${SUDO_MODE:-auto}" # auto|always|never
 
-VALID_PRODUCTS=("nextgen-30x30" "nextgen-50x50" "nextgen-logo-55x50" "nextgen-logo-105x105" "nextgen-mini" "nextgen-bootstrap")
+VALID_PRODUCTS=("nextgen-30x30" "nextgen-50x50" "nextgen-80x40" "nextgen-logo-55x50" "nextgen-logo-105x105" "nextgen-mini" "nextgen-bootstrap")
 
 # Mass-build set: every nextgen-* product *except* bootstrap. Bootstrap is
 # excluded on purpose — it has its own release cadence (single channel,
 # different versioning) and rolling it into the per-channel mass build
 # would force its version to track the others'.
-ALL_NEXTGEN_NON_BOOTSTRAP=("nextgen-mini" "nextgen-30x30" "nextgen-50x50" "nextgen-logo-55x50" "nextgen-logo-105x105")
+ALL_NEXTGEN_NON_BOOTSTRAP=("nextgen-mini" "nextgen-30x30" "nextgen-50x50" "nextgen-80x40" "nextgen-logo-55x50" "nextgen-logo-105x105")
 
 # When set, release builds all listed products in one go (same version base, one tag/release, multiple binaries)
 BUILD_ALL_PRODUCTS=()
@@ -524,7 +524,8 @@ prompt_product_channel() {
         echo "  5) nextgen-mini"
         echo "  6) nextgen-bootstrap   (first-flash provisioning)"
         echo "  7) all nextgen products (except bootstrap)  — single channel, one version"
-        read -p "Product number (1-7): " -r || true
+        echo "  8) nextgen-80x40"
+        read -p "Product number (1-8): " -r || true
         case $REPLY in
             1) PRODUCT="nextgen-30x30" ;;
             2) PRODUCT="nextgen-50x50" ;;
@@ -533,6 +534,7 @@ prompt_product_channel() {
             5) PRODUCT="nextgen-mini" ;;
             6) PRODUCT="nextgen-bootstrap" ;;
             7) set_build_all_nextgen ;;
+            8) PRODUCT="nextgen-80x40" ;;
             *) print_error "Invalid product"; exit 1 ;;
         esac
     fi
@@ -2018,8 +2020,8 @@ while [[ $# -gt 0 ]]; do
             echo "  ./release.sh --help                        Show this help"
             echo ""
             echo "Mass build (--all):"
-            echo "  Brings every nextgen-mini / 30x30 / 50x50 / logo-55x50 / logo-105x105"
-            echo "  to the same base version on the chosen channel, builds all five binaries,"
+            echo "  Brings every nextgen-mini / 30x30 / 50x50 / 80x40 / logo-55x50 / logo-105x105"
+            echo "  to the same base version on the chosen channel, builds all six binaries,"
             echo "  creates a single git tag + GitHub release with all binaries attached, and"
             echo "  publishes one OTA manifest per product. Bootstrap is excluded by design."
             echo "  Example: ./release.sh --all --channel early"
