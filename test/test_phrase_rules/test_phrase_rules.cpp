@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@
 // The German variant under test. Its rule tables come along with it.
 #include "../../src/phrase_rules_de.cpp"
 #include "../../src/grid_variants/de_50x50_v1.cpp"
+#include "../../src/grid_variants/de_80x40_v1.cpp"
 
 // Runs the phrase engine against the German plate instead of the Dutch test
 // grid. Both grids are swapped in wholesale, exactly as grid_layout does at
@@ -381,6 +383,207 @@ TEST_F(GermanPhraseTest, MinuteDotsSitOutsideTheLetterGrid) {
         EXPECT_GE(EXTRA_MINUTES_DE_50x50_V1[i], LED_COUNT_GRID_DE_50x50_V1);
         EXPECT_LT(EXTRA_MINUTES_DE_50x50_V1[i], LED_COUNT_TOTAL_DE_50x50_V1);
     }
+}
+
+// ==========================================================================
+// 80x40 plate — 20 columns x 6 rows, German only
+// ==========================================================================
+// Same rule tables as the 50x50, different plate. The phrase behaviour itself
+// is covered above; what is specific to a plate is whether it carries every
+// word the tables ask for, and whether each word sits where its indices say.
+
+class German80x40PlateTest : public GermanPhraseTest {
+protected:
+    void SetUp() override {
+        ACTIVE_WORDS = WORDS_DE_80x40_V1;
+        ACTIVE_WORD_COUNT = WORDS_DE_80x40_V1_COUNT;
+        EXTRA_MINUTE_LEDS = EXTRA_MINUTES_DE_80x40_V1;
+        EXTRA_MINUTE_LED_COUNT = EXTRA_MINUTES_DE_80x40_V1_COUNT;
+        ACTIVE_PHRASE_RULES = &DE_RULES_STANDARD;
+    }
+};
+
+// Seven strips of 22: 20 letters plus a frame LED at each end, boustrophedon.
+static const int kCols80 = 20;
+static const int kRows80 = 6;
+static const int kStrip80 = kCols80 + 2;
+
+static std::string letterAt80x40(int ledIndex) {
+    const int row = ledIndex / kStrip80;
+    const int off = ledIndex % kStrip80;
+    const int col = (row % 2 == 0) ? off - 1 : kCols80 - off;
+    if (row >= kRows80 || col < 0 || col >= kCols80) return "?";
+    auto cells = codePoints(LETTER_GRID_DE_80x40_V1[row]);
+    if (col >= static_cast<int>(cells.size())) return "?";
+    return cells[col];
+}
+
+TEST_F(German80x40PlateTest, EveryDialectFindsAllItsWordsOnThePlate) {
+    for (size_t d = 0; d < DIALECTS_DE_COUNT; ++d) {
+        SCOPED_TRACE(DIALECTS_DE[d].id);
+        ACTIVE_PHRASE_RULES = DIALECTS_DE[d].rules;
+        expectAllSlotsExist(*DIALECTS_DE[d].rules);
+    }
+}
+
+TEST_F(German80x40PlateTest, EveryWordSpellsItselfOnThePlate) {
+    const struct { const char* key; const char* word; } EXPECTED[] = {
+        {"PREFIX_A", "ES"},        {"PREFIX_B", "IST"},
+        {"MIN_5", "FÜNF"},         {"MIN_10", "ZEHN"},
+        {"MIN_20", "ZWANZIG"},     {"QUARTER", "VIERTEL"},
+        {"THREEQUARTER", "DREIVIERTEL"}, {"HALF", "HALB"},
+        {"TO", "VOR"},             {"PAST", "NACH"},
+        {"H_1", "EINS"},           {"H_1_ALT", "EIN"},
+        {"H_2", "ZWEI"},           {"H_3", "DREI"},
+        {"H_4", "VIER"},           {"H_5", "FÜNF"},
+        {"H_6", "SECHS"},          {"H_7", "SIEBEN"},
+        {"H_8", "ACHT"},           {"H_9", "NEUN"},
+        {"H_10", "ZEHN"},          {"H_11", "ELF"},
+        {"H_12", "ZWÖLF"},         {"OCLOCK", "UHR"},
+    };
+
+    for (const auto& e : EXPECTED) {
+        const WordPosition* w = find_word(e.key);
+        ASSERT_NE(nullptr, w) << e.key << " missing from the plate";
+        std::string spelled;
+        for (int i = 0; i < w->count; ++i) spelled += letterAt80x40(w->indices[i]);
+        EXPECT_EQ(std::string(e.word), spelled) << e.key << " does not spell " << e.word;
+    }
+    EXPECT_EQ(sizeof(EXPECTED) / sizeof(EXPECTED[0]), WORDS_DE_80x40_V1_COUNT);
+}
+
+TEST_F(German80x40PlateTest, LetterGridIsTwentyCellsWide) {
+    for (int row = 0; row < kRows80; ++row) {
+        EXPECT_EQ(static_cast<size_t>(kCols80),
+                  codePoints(LETTER_GRID_DE_80x40_V1[row]).size())
+            << "row " << row << " is not 20 cells wide";
+    }
+    // The minute row is drawn at the same width so the marks line up.
+    EXPECT_EQ(static_cast<size_t>(kCols80),
+              codePoints(LETTER_GRID_DE_80x40_V1[kRows80]).size());
+}
+
+TEST_F(German80x40PlateTest, WordsStayInsideTheLetterRowsAndKeysAreUnique) {
+    std::set<std::string> keys;
+    for (size_t w = 0; w < WORDS_DE_80x40_V1_COUNT; ++w) {
+        const WordPosition& word = WORDS_DE_80x40_V1[w];
+        EXPECT_TRUE(keys.insert(word.word).second) << "duplicate key " << word.word;
+        for (int i = 0; i < word.count; ++i) {
+            EXPECT_GE(word.indices[i], 0) << word.word;
+            EXPECT_LT(word.indices[i], LED_COUNT_GRID_DE_80x40_V1) << word.word;
+        }
+    }
+}
+
+// Every word reads left to right on one row: consecutive letters are adjacent
+// columns. Catches an index that lands on the right letter in the wrong place
+// (ZEHN and FÜNF each occur twice on this plate).
+TEST_F(German80x40PlateTest, EveryWordIsOneHorizontalRun) {
+    for (size_t w = 0; w < WORDS_DE_80x40_V1_COUNT; ++w) {
+        const WordPosition& word = WORDS_DE_80x40_V1[w];
+        const int row = word.indices[0] / kStrip80;
+        const int step = (row % 2 == 0) ? 1 : -1;
+        for (int i = 1; i < word.count; ++i) {
+            EXPECT_EQ(word.indices[i - 1] + step, word.indices[i]) << word.word;
+            EXPECT_EQ(row, word.indices[i] / kStrip80) << word.word;
+        }
+    }
+}
+
+// The plate is read top to bottom, left to right. Whatever a dialect lights,
+// the words must appear in spoken order: "ES IST ZEHN VOR HALB ELF", never
+// "HALB VOR". A plate laid out with a word on the wrong side fails here.
+TEST_F(German80x40PlateTest, EveryPhraseReadsInSpokenOrder) {
+    auto readingPos = [](int led) {
+        const int row = led / kStrip80;
+        const int off = led % kStrip80;
+        return row * kCols80 + ((row % 2 == 0) ? off - 1 : kCols80 - off);
+    };
+    for (size_t d = 0; d < DIALECTS_DE_COUNT; ++d) {
+        ACTIVE_PHRASE_RULES = DIALECTS_DE[d].rules;
+        for (int hour = 0; hour < 12; ++hour) {
+            for (int minute = 0; minute < 60; minute += 5) {
+                int last = -1;
+                for (const auto& key : keysAt(hour, minute)) {
+                    const WordPosition* w = find_word(key.c_str());
+                    ASSERT_NE(nullptr, w) << key;
+                    const int pos = readingPos(w->indices[0]);
+                    EXPECT_GT(pos, last)
+                        << DIALECTS_DE[d].id << " " << hour << ":" << minute
+                        << " — " << key << " is out of reading order";
+                    last = pos;
+                }
+            }
+        }
+    }
+}
+
+// Two words lit in the same phrase must not touch: with no dark letter between
+// them they read as one word. (DREI/VIER/SECHS do touch on this plate, which
+// is fine — only one hour is ever lit.)
+TEST_F(German80x40PlateTest, WordsLitTogetherNeverTouch) {
+    for (size_t d = 0; d < DIALECTS_DE_COUNT; ++d) {
+        ACTIVE_PHRASE_RULES = DIALECTS_DE[d].rules;
+        for (int hour = 0; hour < 12; ++hour) {
+            for (int minute = 0; minute < 60; minute += 5) {
+                std::set<int> lit;
+                const auto keys = keysAt(hour, minute);
+                for (const auto& key : keys) {
+                    const WordPosition* w = find_word(key.c_str());
+                    ASSERT_NE(nullptr, w) << key;
+                    for (int i = 0; i < w->count; ++i) {
+                        const int led = w->indices[i];
+                        EXPECT_TRUE(lit.insert(led).second)
+                            << DIALECTS_DE[d].id << " " << hour << ":" << minute
+                            << " — LED " << led << " lit twice (" << key << ")";
+                    }
+                }
+                for (const auto& key : keys) {
+                    const WordPosition* w = find_word(key.c_str());
+                    const int row = w->indices[0] / kStrip80;
+                    int lo = w->indices[0], hi = w->indices[0];
+                    for (int i = 1; i < w->count; ++i) {
+                        lo = std::min(lo, w->indices[i]);
+                        hi = std::max(hi, w->indices[i]);
+                    }
+                    // Neighbours on the same strip row, ignoring the frame LEDs.
+                    for (int n : {lo - 1, hi + 1}) {
+                        if (n / kStrip80 != row) continue;
+                        EXPECT_EQ(0u, lit.count(n))
+                            << DIALECTS_DE[d].id << " " << hour << ":" << minute
+                            << " — " << key << " touches another lit word";
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(German80x40PlateTest, MinuteMarksSitUnderTheirColumns) {
+    ASSERT_EQ(4u, EXTRA_MINUTES_DE_80x40_V1_COUNT);
+    const auto marks = codePoints(LETTER_GRID_DE_80x40_V1[kRows80]);
+    int previous = -1;
+    for (size_t i = 0; i < EXTRA_MINUTES_DE_80x40_V1_COUNT; ++i) {
+        const int led = EXTRA_MINUTES_DE_80x40_V1[i];
+        EXPECT_GE(led, LED_COUNT_GRID_DE_80x40_V1);
+        EXPECT_LT(led, LED_COUNT_TOTAL_DE_80x40_V1);
+        EXPECT_GT(led, previous) << "minute marks must run left to right";
+        previous = led;
+        // Row 6 is even, so it runs left to right behind one frame LED.
+        const int col = led - LED_COUNT_GRID_DE_80x40_V1 - 1;
+        ASSERT_GE(col, 0);
+        ASSERT_LT(col, kCols80);
+        EXPECT_EQ("-", marks[col]) << "LED " << led << " is not under a mark";
+    }
+}
+
+TEST_F(German80x40PlateTest, OneOClockUsesEinAndFivePastUsesEins) {
+    auto has = [](const std::vector<std::string>& keys, const char* k) {
+        return std::find(keys.begin(), keys.end(), k) != keys.end();
+    };
+    EXPECT_TRUE(has(keysAt(1, 0), "H_1_ALT"));
+    EXPECT_FALSE(has(keysAt(1, 0), "H_1"));
+    EXPECT_TRUE(has(keysAt(1, 5), "H_1"));
 }
 
 int main(int argc, char** argv) {

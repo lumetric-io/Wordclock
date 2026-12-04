@@ -2,6 +2,7 @@
 
 #include <set>
 #include <string>
+#include <vector>
 
 #include "../mocks/mock_arduino.h"
 
@@ -12,6 +13,7 @@
 #include "../../src/phrase_rules.cpp"
 #include "../../src/phrase_rules_de.cpp"
 #include "../../src/grid_variants/de_50x50_v1.cpp"
+#include "../../src/grid_variants/de_80x40_v1.cpp"
 #include "../../src/grid_variants/nl_105x105_logo_v1.cpp"
 #include "../../src/grid_variants/nl_20x20_v1.cpp"
 #include "../../src/grid_variants/nl_50x50_v3.cpp"
@@ -48,7 +50,7 @@ std::set<std::string> languageSet() {
 // --------------------------------------------------------------------------
 
 TEST_F(LanguageTest, ListsEachLanguageOnce) {
-    // Five Dutch variants and one German one collapse to two languages: the
+    // Five Dutch variants and two German ones collapse to two languages: the
     // customer picks a language, not a plate revision.
     EXPECT_EQ(2u, getLanguageCount());
     EXPECT_EQ(std::set<std::string>({"nl", "de"}), languageSet());
@@ -360,6 +362,45 @@ TEST_F(LanguageTest, MinuteLedLayoutMatchesAcross50x50Languages) {
     ASSERT_TRUE(setActiveGridVariant(GridVariant::DE_50x50_V1));
     EXPECT_EQ(nlCount, EXTRA_MINUTE_LED_COUNT);
     EXPECT_EQ(nlGroup, EXTRA_MINUTE_LED_GROUP_SIZE);
+}
+
+// --------------------------------------------------------------------------
+// 80x40 — a German-only product
+// --------------------------------------------------------------------------
+
+TEST_F(LanguageTest, German80x40IsRegisteredUnderItsStableId) {
+    EXPECT_EQ(12, gridVariantToId(GridVariant::DE_80x40_V1));
+    EXPECT_EQ(GridVariant::DE_80x40_V1, gridVariantFromId(12));
+    ASSERT_TRUE(setActiveGridVariantById(12));
+    EXPECT_EQ(GridVariant::DE_80x40_V1, getActiveGridVariant());
+    EXPECT_STREQ("de", getActiveLanguage());
+}
+
+TEST_F(LanguageTest, German80x40SizesTheStripForSevenRowsOfTwentyTwo) {
+    ASSERT_TRUE(setActiveGridVariant(GridVariant::DE_80x40_V1));
+    EXPECT_EQ(132, getActiveLedCountGrid());
+    EXPECT_EQ(22, getActiveLedCountExtra());
+    EXPECT_EQ(154, getActiveLedCountTotal());
+    EXPECT_EQ(4u, EXTRA_MINUTE_LED_COUNT);
+}
+
+TEST_F(LanguageTest, German80x40OffersTheSameDialectsAsThe50x50) {
+    // Both plates carry ZWANZIG, VIERTEL and DREIVIERTEL, so a customer must
+    // find the same choices under the same ids on either product.
+    ASSERT_TRUE(setActiveGridVariant(GridVariant::DE_50x50_V1));
+    std::vector<std::string> ids50;
+    for (size_t i = 0; i < getDialectCount(); ++i) ids50.push_back(getDialect(i)->id);
+    const size_t axes50 = getDialectAxisCount();
+
+    ASSERT_TRUE(setActiveGridVariant(GridVariant::DE_80x40_V1));
+    std::vector<std::string> ids80;
+    for (size_t i = 0; i < getDialectCount(); ++i) ids80.push_back(getDialect(i)->id);
+
+    EXPECT_EQ(ids50, ids80);
+    EXPECT_EQ(4u, ids80.size());
+    EXPECT_EQ(axes50, getDialectAxisCount());
+    EXPECT_TRUE(setActiveDialect("de-sued"));
+    EXPECT_STREQ("de-sued", getActiveDialect()->id);
 }
 
 int main(int argc, char **argv) {

@@ -13,13 +13,15 @@
 
 #if !defined(ENABLE_GRID_NL_V4) && !defined(ENABLE_GRID_NL_50X50_V3) && \
     !defined(ENABLE_GRID_NL_55X50_LOGO_V1) && !defined(ENABLE_GRID_NL_20X20_V1) && \
-    !defined(ENABLE_GRID_NL_105X105_LOGO_V1) && !defined(ENABLE_GRID_DE_50X50_V1)
+    !defined(ENABLE_GRID_NL_105X105_LOGO_V1) && !defined(ENABLE_GRID_DE_50X50_V1) && \
+    !defined(ENABLE_GRID_DE_80X40_V1)
 #define ENABLE_GRID_NL_V4 1
 #define ENABLE_GRID_NL_50X50_V3 1
 #define ENABLE_GRID_NL_55X50_LOGO_V1 1
 #define ENABLE_GRID_NL_20X20_V1 1
 #define ENABLE_GRID_NL_105X105_LOGO_V1 1
 #define ENABLE_GRID_DE_50X50_V1 1
+#define ENABLE_GRID_DE_80X40_V1 1
 #endif
 
 #ifndef ENABLE_GRID_NL_V4
@@ -40,9 +42,13 @@
 #ifndef ENABLE_GRID_DE_50X50_V1
 #define ENABLE_GRID_DE_50X50_V1 0
 #endif
+#ifndef ENABLE_GRID_DE_80X40_V1
+#define ENABLE_GRID_DE_80X40_V1 0
+#endif
 
 #if !(ENABLE_GRID_NL_V4 || ENABLE_GRID_NL_50X50_V3 || ENABLE_GRID_NL_55X50_LOGO_V1 || \
-      ENABLE_GRID_NL_20X20_V1 || ENABLE_GRID_NL_105X105_LOGO_V1 || ENABLE_GRID_DE_50X50_V1)
+      ENABLE_GRID_NL_20X20_V1 || ENABLE_GRID_NL_105X105_LOGO_V1 || ENABLE_GRID_DE_50X50_V1 || \
+      ENABLE_GRID_DE_80X40_V1)
 #error "At least one grid variant must be enabled."
 #endif
 
@@ -63,6 +69,9 @@
 #endif
 #if ENABLE_GRID_DE_50X50_V1
 #include "grid_variants/de_50x50_v1.h"
+#endif
+#if ENABLE_GRID_DE_80X40_V1
+#include "grid_variants/de_80x40_v1.h"
 #endif
 
 namespace {
@@ -141,6 +150,9 @@ static const GridVariantData GRID_VARIANTS[] = {
 #endif
 #if ENABLE_GRID_DE_50X50_V1
   { GridVariant::DE_50x50_V1, "DE_50x50_V1", "Deutsch 50x50 V1", "de", "v1", LED_COUNT_GRID_DE_50x50_V1, LED_COUNT_EXTRA_DE_50x50_V1, LED_COUNT_TOTAL_DE_50x50_V1, LETTER_GRID_DE_50x50_V1, WORDS_DE_50x50_V1, WORDS_DE_50x50_V1_COUNT, EXTRA_MINUTES_DE_50x50_V1, EXTRA_MINUTES_DE_50x50_V1_COUNT, MinuteLayout::AfterGrid, 1, DIALECTS_DE, DIALECTS_DE_COUNT, DIALECT_AXES_DE, DIALECT_AXES_DE_COUNT },
+#endif
+#if ENABLE_GRID_DE_80X40_V1
+  { GridVariant::DE_80x40_V1, "DE_80x40_V1", "Deutsch 80x40 V1", "de", "v1", LED_COUNT_GRID_DE_80x40_V1, LED_COUNT_EXTRA_DE_80x40_V1, LED_COUNT_TOTAL_DE_80x40_V1, LETTER_GRID_DE_80x40_V1, WORDS_DE_80x40_V1, WORDS_DE_80x40_V1_COUNT, EXTRA_MINUTES_DE_80x40_V1, EXTRA_MINUTES_DE_80x40_V1_COUNT, MinuteLayout::AfterGrid, 1, DIALECTS_DE, DIALECTS_DE_COUNT, DIALECT_AXES_DE, DIALECT_AXES_DE_COUNT },
 #endif
 };
 
@@ -225,6 +237,7 @@ bool setActiveGridVariantById(uint8_t id) {
     case 8:  variant = GridVariant::NL_20x20_V1; break;
     case 10: variant = GridVariant::NL_105x105_LOGO_V1; break;
     case 11: variant = GridVariant::DE_50x50_V1; break;
+    case 12: variant = GridVariant::DE_80x40_V1; break;
     default: return false;
   }
   return setActiveGridVariant(variant);
@@ -245,6 +258,7 @@ GridVariant gridVariantFromId(uint8_t id) {
     case 8:  return GridVariant::NL_20x20_V1;
     case 10: return GridVariant::NL_105x105_LOGO_V1;
     case 11: return GridVariant::DE_50x50_V1;
+    case 12: return GridVariant::DE_80x40_V1;
     default: return GridVariant::NL_V4;
   }
 }
