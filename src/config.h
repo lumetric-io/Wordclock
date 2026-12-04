@@ -99,11 +99,14 @@
 #define WIFI_MANAGER_ENABLED 1
 #endif
 
-// Manual firmware/filesystem upload over HTTP. Off in every release build: an
-// uploaded image carries no signature, and nobody needs to hand-upload a
-// binary at a customer's. Build with -DUPDATE_UPLOAD_ENABLED=1 on the bench.
+// Manual firmware/filesystem upload over HTTP (/update.html, /uploadFirmware,
+// /uploadFs). Stays in release builds, behind admin auth, so a binary can be
+// put on a clock by hand when the automatic update is not an option (Ron's
+// decision, 2026-12-04). Know what that means: an uploaded image carries no
+// signature, so this route is a way around the signed-update check for whoever
+// holds the admin password. -DUPDATE_UPLOAD_ENABLED=0 compiles it out.
 #ifndef UPDATE_UPLOAD_ENABLED
-#define UPDATE_UPLOAD_ENABLED 0
+#define UPDATE_UPLOAD_ENABLED 1
 #endif
 
 // ArduinoOTA (espota push on OTA_PORT). Off in every release build: its
