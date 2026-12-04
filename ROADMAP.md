@@ -471,8 +471,8 @@ as equivalent to "authenticated."
   bearer token; another RCE on the legacy OTA path. **Fix:** `setCACert()`
   pinning the real CA, compiled in.
 - **Static shared secrets in every binary.** `include/secrets.h`: fleet-wide
-  `ADMIN_PASS`, `REGISTER_API_TOKEN`, `OTA_PASSWORD "wordclockota"`,
-  `BOOTSTRAP_WIFI_PASSWORD`, `UI_DEFAULT_PASS "changeme"`. `secrets.h` is
+  `ADMIN_PASS`, `REGISTER_API_TOKEN`, `OTA_PASSWORD`,
+  `BOOTSTRAP_WIFI_PASSWORD`, `UI_DEFAULT_PASS`. `secrets.h` is
   correctly gitignored, but the `#define`s ship in `firmware.bin`, which
   `release.sh` uploads as GitHub release assets; no flash encryption.
   `strings firmware.bin` yields the fleet-wide admin password. **Fix:**
