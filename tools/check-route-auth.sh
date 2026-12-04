@@ -69,12 +69,29 @@ for p in /restart /resetwifi /checkForUpdate "/setAutoUpdate?state=on" "/setLogL
   expect "GET ${p}" "404 405" "${BASE}${p}"
 done
 
-echo "==> Gone in a release build"
+echo "==> Removed"
 expect "GET /factorytoken" "404" "${BASE}/factorytoken"
+
+echo "==> Manual upload"
 if curl -s -m 10 "${BASE}/buildinfo" | grep -q '"upload_enabled":true'; then
-  echo "    (bench build: manual upload is compiled in, so it must ask for the admin login)"
+  echo "    (compiled in: it must ask for the admin login)"
   expect "GET /update.html" "401" "${BASE}/update.html"
+  expect "POST /uploadFirmware" "401" -X POST "${BASE}/uploadFirmware"
+  expect "POST /uploadFs" "401" -X POST "${BASE}/uploadFs"
+  # A real multipart body, refused: nothing may be written. The clock must
+  # still report the same firmware afterwards.
+  BEFORE="$(curl -s -m 10 "${BASE}/api/firmware/identity")"
+  expect "POST /uploadFirmware with a file" "401" -X POST -F "firmwareFile=@$0;filename=fake.bin" "${BASE}/uploadFirmware"
+  sleep 3
+  AFTER="$(curl -s -m 10 "${BASE}/api/firmware/identity")"
+  if [[ -n "${AFTER}" && "${BEFORE}" == "${AFTER}" ]]; then
+    printf '    ok    %-44s\n' "clock unchanged after the refused upload"
+  else
+    printf '    FAIL  %-44s\n' "clock did not answer the same after the refused upload"
+    FAILS=$((FAILS + 1))
+  fi
 else
+  echo "    (compiled out)"
   expect "GET /update.html" "404" "${BASE}/update.html"
   expect "POST /uploadFirmware" "404" -X POST "${BASE}/uploadFirmware"
   expect "POST /uploadFs" "404" -X POST "${BASE}/uploadFs"

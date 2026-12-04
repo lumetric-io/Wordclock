@@ -467,10 +467,10 @@ bootstrap mode (detect via `/api/firmware/identity` → `role: "bootstrap"`).
    `/getLogLevel`, `/api/update/channel` GET, `/api/update/status`,
    `/api/wifi` GET).
 
-2. **Gone from release builds.** `/uploadFirmware`, `/uploadFs` and
-   `/update.html` exist only when the firmware is built with
-   `-DUPDATE_UPLOAD_ENABLED=1` (then behind admin auth); `/buildinfo` reports
-   `upload_enabled`. ArduinoOTA is likewise compiled out unless
+2. **Manual upload stays, admin only.** `/update.html`, `/uploadFirmware` and
+   `/uploadFs` take admin auth; `/buildinfo` reports `upload_enabled` (a build
+   with `-DUPDATE_UPLOAD_ENABLED=0` has none of the three). An uploaded image is
+   not signature-checked. ArduinoOTA is compiled out unless
    `-DNETWORK_OTA_ENABLED=1`. `/factorytoken` is removed.
 
    The admin password is still one value for the whole fleet, sent as Basic

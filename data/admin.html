@@ -822,8 +822,7 @@
         const updatePageLink = document.getElementById('updatePageLink');
         if (syncSection && info.ui_sync_supported === false) syncSection.classList.add('hidden');
         const installBootstrapSection = document.getElementById('installBootstrapSection');
-        // Manual upload is compiled out of release builds; the page only exists
-        // where the firmware says so.
+        // The upload page exists only where the firmware was built with it.
         if (updatePageLink && info.upload_enabled !== true) updatePageLink.classList.add('hidden');
         if (info.ota_enabled === false) {
           if (syncSection) syncSection.classList.add('hidden');

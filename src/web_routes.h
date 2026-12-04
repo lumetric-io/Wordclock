@@ -179,8 +179,7 @@ static bool ensureAdminAuth() {
 }
 
 #if UPDATE_UPLOAD_ENABLED
-// Manual upload exists in development builds only (UPDATE_UPLOAD_ENABLED is 0
-// in every release build, where these routes are not registered at all).
+// Manual upload, admin only.
 //
 // The upload callback runs once per chunk and cannot answer the request, so an
 // early return there does not stop anything: the next chunk arrives all the
@@ -493,7 +492,7 @@ void setupWebRoutes() {
   });
 
 #if UPDATE_UPLOAD_ENABLED
-  // Manual upload page: development builds only, see beginAuthorizedUpload().
+  // Manual upload page (admin auth), see beginAuthorizedUpload().
   server.on("/update.html", HTTP_GET, []() {
     if (!ensureAdminAuth()) return;
     serveFile("/update.html", "text/html");
