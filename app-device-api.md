@@ -397,12 +397,11 @@ Power, network, and reset operations. The factory/password endpoints use
 
 | Endpoint | Method | Params | Response | Notes |
 |---|---|---|---|---|
-| `/restart` | GET | — | `200` HTML (auto-refresh), then reboots | Restarts the device. May clear logs first if `delete_on_boot`. `web_routes.h:1077` |
-| `/resetwifi` | GET | — | `200` HTML, then clears Wi-Fi & restarts | Drops Wi-Fi creds; device returns to its AP/portal. `web_routes.h:1104` |
+| `/restart` | POST | — | `200` HTML (auto-refresh), then reboots | Restarts the device. May clear logs first if `delete_on_boot`. `web_routes.h:1077` |
+| `/resetwifi` | POST | — | `200` HTML, then clears Wi-Fi & restarts | Drops Wi-Fi creds; device returns to its AP/portal. `web_routes.h:1104` |
 | `/api/wifi` | GET | — | `200` JSON `{ssid, connected}` | `ssid` is the network configured for the **next** boot (`""` when none). Never returns a password. Reports `""` while the device is on the compiled-in factory network, which is RAM-only and not stored. |
 | `/api/wifi` | POST | JSON or form: `ssid`, `password` | `200` JSON `{ssid, applies:"next_boot"}` / `400` / `500` | **Admin auth.** Stores station credentials without joining: the current connection is left up so the reply survives, and the new network is used from the next boot. `ssid` 1–32 chars; `password` empty (open network) or 8–63 chars. |
-| `/factorytoken` | GET | — | `200` token (text), valid 60 s | **Public.** Issues a short-lived token for a tokened factory reset. `web_routes.h:369` |
-| `/factoryreset` | POST | `token=...` (optional) | `200` HTML / `403 "Forbidden"` | **Admin auth OR** a valid `/factorytoken`. Wipes prefs + Wi-Fi, reboots. `web_routes.h:376` |
+| `/factoryreset` | POST | none | `200` HTML / `403` | **Admin auth, or no auth within 10 minutes of power-up** (`FACTORY_RESET_OPEN_WINDOW_MS`; pulling the plug stands in for physical access). Wipes prefs + Wi-Fi, reboots. `/factorytoken` no longer exists (404). |
 | `/setUIPassword` | POST | form: `new`, `confirm` | `200 "OK"` / `400` / `500` | **Admin auth.** Min 6 chars; `new` must equal `confirm`. `web_routes.h:413` |
 
 > The device also serves the static web UI (`/`, `/dashboard.html`,
@@ -436,23 +435,47 @@ bootstrap mode (detect via `/api/firmware/identity` → `role: "bootstrap"`).
 
 ## 8. Known limitations / security
 
-1. **No authentication on UI/control endpoints.** `ensureUiAuth()`
-   (`src/web_routes.h:134`) is a stub that **unconditionally returns `true`** —
-   it never checks credentials and never sends a `401`. Every endpoint guarded
-   by it (color, brightness, toggle, night mode, MQTT config, logs, OTA trigger,
-   `/restart`, `/resetwifi`, device info, …) is therefore reachable by **anyone
-   on the same network**. The device must be treated as **trusted-LAN only**:
-   put it on a trusted/segmented network and do not expose its HTTP port to the
-   internet or untrusted clients. The app does not need to send credentials and
-   should not rely on a `401` to detect "needs auth" — none is ever sent.
-   *(Documented as-is; no firmware change made.)*
+> **Changed by the F1 hardening (develop, 2026-12-04).** The per-endpoint
+> tables in sections 1 to 6 predate it: where a row's method or auth disagrees
+> with the list below, the list below is right.
 
-2. **Only a few endpoints are actually protected.** `ensureAdminAuth()`
-   (HTTP Basic auth) guards `/admin.html` (and its `-v2`/`-legacy` aliases),
-   `/setUIPassword`, `/syncUI`, and `/api/installBootstrap`. `/factoryreset`
-   accepts admin auth **or** a 60-second token from `/factorytoken`. Everything
-   else is open. Notably, **destructive** UI-auth endpoints — `/restart`,
-   `/resetwifi`, `/checkForUpdate`, `/api/mqtt/clear` — are **not** protected.
+1. **Two kinds of endpoint.** The `ensureUiAuth()` stub is gone. An endpoint is
+   either open, or it takes `ensureAdminAuth()` (HTTP Basic, user `admin`). A
+   request without credentials to an admin endpoint gets `401` with a
+   `WWW-Authenticate` header.
+
+   **Admin auth:**
+   - pages: `/admin.html`, `/mqtt.html`, `/logs.html`, and the `-legacy`
+     variants of admin, mqtt, logs and update
+   - MQTT: every `/api/mqtt/*` route, reads included
+   - logs: `/log`, `/api/logs`, `/api/logs/summary`, `/api/logs/settings`
+     (GET and POST), `/log/download`, `/setLogLevel`
+   - updates: `/checkForUpdate`, `/setAutoUpdate`, `/api/update/channel` POST,
+     `/api/installBootstrap`, `/syncUI`
+   - system: `/restart`, `/resetwifi`, `/api/wifi` POST, `/api/device/register`,
+     `/api/diag/led`, `/api/ble/start`, `/setSellMode`, `/setUIPassword`
+
+   **POST only** (they answered GET before, which any web page could trigger
+   with an image tag): `/restart`, `/resetwifi`, `/checkForUpdate`,
+   `/setAutoUpdate`, `/setSellMode`, `/setLogLevel`. Parameters still travel in
+   the query string or the form body.
+
+   **Open:** the dashboard and everything it needs to show and change the
+   display (colour, brightness, toggle, animation, night mode, language,
+   dialect, logo), plus the read-only status routes (`/status`, `/buildinfo`,
+   `/api/device/info`, `/api/firmware/identity`, `/getAutoUpdate`,
+   `/getLogLevel`, `/api/update/channel` GET, `/api/update/status`,
+   `/api/wifi` GET).
+
+2. **Gone from release builds.** `/uploadFirmware`, `/uploadFs` and
+   `/update.html` exist only when the firmware is built with
+   `-DUPDATE_UPLOAD_ENABLED=1` (then behind admin auth); `/buildinfo` reports
+   `upload_enabled`. ArduinoOTA is likewise compiled out unless
+   `-DNETWORK_OTA_ENABLED=1`. `/factorytoken` is removed.
+
+   The admin password is still one value for the whole fleet, sent as Basic
+   auth over plain HTTP. Replacing it with a per-clock password is the next
+   step (`security-hardening-design.md`, F2).
 
 3. **MQTT password is write-only over the API.** `/api/mqtt/config` GET never
    returns the stored password (only `has_pass`). `/api/mqtt/config` POST keeps

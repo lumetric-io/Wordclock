@@ -329,42 +329,10 @@
               <span id="updateStatus" class="value-mono muted"></span>
             </div>
             <hr class="h-rule" />
-            <span class="label" data-i18n="dashboard.firmware.manual_label">Manual upload</span>
-            <form id="firmwareUploadForm" action="/uploadFirmware" method="POST" enctype="multipart/form-data" class="field">
-              <input type="file" name="firmwareFile" accept=".bin" required />
-              <button type="submit" class="btn ghost" data-i18n="dashboard.firmware.upload_btn">Upload firmware</button>
-            </form>
-            <p id="firmwareUploadStatus" class="help"></p>
-            <hr class="h-rule" />
             <dl class="dl">
               <dt data-i18n="update.versions.firmware">Firmware</dt><dd id="version">—</dd>
               <dt data-i18n="update.versions.ui">UI</dt><dd id="uiVersion">—</dd>
             </dl>
-          </div>
-        </div>
-      </section>
-<section class="chapter">
-        <header class="section-head">
-          <span class="section-num">09</span>
-          <h2 class="section-title" data-i18n="dashboard.logs.title">Logs</h2>
-        </header>
-        <div class="section-aside">
-          <span class="label" data-i18n="dashboard.logs.label">Tail</span>
-          <div class="section-body">
-            <div class="field">
-              <span class="label" data-i18n="dashboard.logs.level_label">Log level</span>
-              <select id="logLevel" class="select">
-                <option value="ERROR">ERROR</option>
-                <option value="WARN">WARN</option>
-                <option value="INFO">INFO</option>
-                <option value="DEBUG">DEBUG</option>
-              </select>
-              <p id="logLevelStatus" class="help"></p>
-            </div>
-            <div class="value-mono muted">
-              <span data-i18n="dashboard.logs.storage">Storage:</span> <span id="logSummary">—</span> <span id="logSummaryStatus" class="muted"></span>
-            </div>
-            <pre id="logOutput" class="log-output"></pre>
           </div>
         </div>
       </section>
@@ -1136,8 +1104,8 @@
       updateNightMode({ end: nightModeEnd.value });
     });
 
-    document.getElementById('restartBtn').onclick = () => { if (confirm(T('dashboard.actions.restart_confirm', 'Restart Wordclock?'))) fetch('/restart'); };
-    document.getElementById('resetWifiBtn').onclick = () => { if (confirm(T('dashboard.actions.reset_wifi_confirm', 'Reset Wi-Fi?'))) fetch('/resetwifi'); };
+    document.getElementById('restartBtn').onclick = () => { if (confirm(T('dashboard.actions.restart_confirm', 'Restart Wordclock?'))) fetch('/restart', { method: 'POST' }); };
+    document.getElementById('resetWifiBtn').onclick = () => { if (confirm(T('dashboard.actions.reset_wifi_confirm', 'Reset Wi-Fi?'))) fetch('/resetwifi', { method: 'POST' }); };
     document.getElementById('startSequenceBtn').onclick = () => fetch('/startSequence');
 
     // OTA check
@@ -1181,7 +1149,7 @@
           let preUptime = null, preVersion = null;
           try { const info = await getDeviceInfo(); preUptime = info.uptime_ms; } catch (e) {}
           try { preVersion = await getVersion(); } catch (e) {}
-          const r = await fetch('/checkForUpdate');
+          const r = await fetch('/checkForUpdate', { method: 'POST' });
           if (r.ok) {
             updateStatusEl.textContent = T('dashboard.firmware.started', 'Update started (if available).');
             const result = await waitForUpdateCompletion(preUptime, preVersion);
@@ -1207,7 +1175,7 @@
       autoUpdCb.addEventListener('change', async () => {
         const desired = autoUpdCb.checked;
         try {
-          const res = await fetch(`/setAutoUpdate?state=${desired ? 'on' : 'off'}`);
+          const res = await fetch(`/setAutoUpdate?state=${desired ? 'on' : 'off'}`, { method: 'POST' });
           if (!res.ok) throw new Error('HTTP ' + res.status);
         } catch (e) {
           autoUpdCb.checked = !desired;
@@ -1441,7 +1409,9 @@
         }
       } catch (error) {}
     };
-    dataLoader.register('logs', loadLog, { priority: 2, interval: 30000 });
+    // The log tail needs the admin login; it lives on /logs.html. Only poll
+    // when a page still carries the element.
+    if (document.getElementById('logOutput')) dataLoader.register('logs', loadLog, { priority: 2, interval: 30000 });
 
     // ─── Clock language & dialect ────────────────────────────────────
     // A language is which physical front plate this clock has, so switching it

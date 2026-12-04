@@ -6,6 +6,7 @@
 #endif
 #include <WebServer.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <ctype.h>
 #include <PubSubClient.h>
 #include <time.h>
@@ -177,10 +178,25 @@ static bool ensureAdminAuth() {
   return true;
 }
 
-// UI is now open; only admin pages are protected
-static bool ensureUiAuth() {
-  return true;
+#if UPDATE_UPLOAD_ENABLED
+// Manual upload exists in development builds only (UPDATE_UPLOAD_ENABLED is 0
+// in every release build, where these routes are not registered at all).
+//
+// The upload callback runs once per chunk and cannot answer the request, so an
+// early return there does not stop anything: the next chunk arrives all the
+// same. The decision is therefore taken once, at FILE_START, before
+// Update.begin(), and every later chunk of that request is dropped unwritten.
+// The 401 itself comes from the completion handler.
+static bool g_uploadAuthorized = false;
+
+static bool beginAuthorizedUpload() {
+  g_uploadAuthorized = server.authenticate(ADMIN_USER, ADMIN_PASS);
+  if (!g_uploadAuthorized) {
+    logWarn("⛔ Upload refused: no admin credentials");
+  }
+  return g_uploadAuthorized;
 }
+#endif
 
 static const char* nightEffectToStr(NightModeEffect effect) {
   return (effect == NightModeEffect::Off) ? "off" : "dim";
@@ -306,17 +322,16 @@ static void clearAllLogFiles() {
   logEnableFileSink();
 }
 
-// Token for allowing factory reset from Forgot Password page
-static String g_factoryToken;
-static unsigned long g_factoryTokenExp = 0; // millis deadline
-
-static String generateFactoryToken(unsigned long ttl_ms = 60000) {
-  char buf[24];
-  uint32_t r = esp_random();
-  snprintf(buf, sizeof(buf), "%08X%08lX", (unsigned)r, (unsigned long)millis());
-  g_factoryToken = String(buf);
-  g_factoryTokenExp = millis() + ttl_ms;
-  return g_factoryToken;
+// Factory reset without credentials is allowed only shortly after power-up.
+// Pulling the plug is the one thing somebody on the network cannot do from a
+// distance, so it stands in for physical access: it is the way back for an
+// owner who has lost the admin password. Outside the window the reset needs
+// admin auth.
+//
+// Measured on esp_timer, not millis(): millis() wraps after 49.7 days and
+// would silently reopen the window on a clock that has been up that long.
+static bool factoryResetWindowOpen() {
+  return (esp_timer_get_time() / 1000LL) < (int64_t)FACTORY_RESET_OPEN_WINDOW_MS;
 }
 
 // Function to register all routes
@@ -331,10 +346,6 @@ void setupWebRoutes() {
   // Main pages
   // Dashboard (protected)
   server.on("/dashboard.html", HTTP_GET, []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /dashboard.html: Auth failed");
-      return;
-    }
     serveFile("/dashboard.html", "text/html");
   });
 
@@ -347,7 +358,6 @@ void setupWebRoutes() {
   // The -legacy pages are different: real files, the old Tailwind build,
   // reachable by URL only as a fallback.
   server.on("/dashboard-legacy.html", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
     serveFile("/dashboard-legacy.html", "text/html");
   });
   server.on("/admin-legacy.html", HTTP_GET, []() {
@@ -355,15 +365,15 @@ void setupWebRoutes() {
     serveFile("/admin-legacy.html", "text/html");
   });
   server.on("/mqtt-legacy.html", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     serveFile("/mqtt-legacy.html", "text/html");
   });
   server.on("/logs-legacy.html", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     serveFile("/logs-legacy.html", "text/html");
   });
   server.on("/update-legacy.html", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     serveFile("/update-legacy.html", "text/html");
   });
   server.on("/chronolett.css", HTTP_GET, []() {
@@ -398,34 +408,17 @@ void setupWebRoutes() {
     server.send(204);
   });
 
-  // Factory reset token endpoint (public): returns a short-lived token for reset
-  server.on("/factorytoken", HTTP_GET, []() {
-    // Issue new token valid for 60s
-    String tok = generateFactoryToken(60000);
-    server.send(200, "text/plain", tok);
-  });
-
-  // Factory reset (admin or valid token, requires POST). Resets preferences + WiFi and restarts.
+  // Factory reset (POST). Admin auth, or no auth inside the power-up window;
+  // see factoryResetWindowOpen(). Resets preferences + WiFi and restarts.
+  // There is no token endpoint any more: /factorytoken handed a valid token to
+  // whoever asked, which made the reset unauthenticated in two requests.
   server.on("/factoryreset", HTTP_POST, []() {
-    bool allowed = false;
-    // Admin credentials allow reset unconditionally
-    if (server.authenticate(ADMIN_USER, ADMIN_PASS)) {
-      allowed = true;
-    } else {
-      // Check for valid short-lived token
-      if (server.hasArg("token")) {
-        String tok = server.arg("token");
-        if (tok.length() > 0 && tok == g_factoryToken) {
-          unsigned long now = millis();
-          if (g_factoryTokenExp != 0 && (long)(g_factoryTokenExp - now) > 0) {
-            allowed = true;
-          }
-        }
-      }
-    }
+    const bool allowed =
+        server.authenticate(ADMIN_USER, ADMIN_PASS) || factoryResetWindowOpen();
     if (!allowed) {
-      // Admin/token required; return 403 without triggering browser auth popups
-      server.send(403, "text/plain", "Forbidden (admin or valid token required)");
+      // 403 rather than 401: no browser auth popup for a caller that is
+      // simply too late.
+      server.send(403, "text/plain", "Forbidden (admin login required; without it, only within 10 minutes of power-up)");
       return;
     }
     server.send(200, "text/html", R"rawliteral(
@@ -463,7 +456,7 @@ void setupWebRoutes() {
     serveFile("/admin.html", "text/html");
   });
   server.on("/logs.html", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     serveFile("/logs.html", "text/html");
   });
 
@@ -480,7 +473,7 @@ void setupWebRoutes() {
   });
 
   server.on("/api/ble/start", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     if (isBleProvisioningActive()) {
       server.send(409, "text/plain", "BLE provisioning already active");
       return;
@@ -499,23 +492,23 @@ void setupWebRoutes() {
     server.send(200, "application/json", out);
   });
 
-#if OTA_ENABLED
-  // Update page (protected)
+#if UPDATE_UPLOAD_ENABLED
+  // Manual upload page: development builds only, see beginAuthorizedUpload().
   server.on("/update.html", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     serveFile("/update.html", "text/html");
   });
 #endif
 
   // MQTT settings page (protected)
   server.on("/mqtt.html", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     serveFile("/mqtt.html", "text/html");
   });
 
   // MQTT config API
   server.on("/api/mqtt/config", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     MqttSettings cfg;
     mqtt_settings_load(cfg);
     // Do not expose password; indicate if set
@@ -532,7 +525,7 @@ void setupWebRoutes() {
   });
 
   server.on("/api/mqtt/config", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     MqttSettings current;
     mqtt_settings_load(current);
     MqttSettings next = current;
@@ -573,7 +566,7 @@ void setupWebRoutes() {
 
   // Clear MQTT settings (disable without factory reset)
   server.on("/api/mqtt/clear", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     mqtt_settings_clear();
     MqttSettings empty;
     empty.host = "";
@@ -589,7 +582,7 @@ void setupWebRoutes() {
 
   // MQTT runtime status
   server.on("/api/mqtt/status", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     bool c = mqtt_is_connected();
     String json = String("{\"connected\":") + (c ? "true" : "false") + 
                   ",\"last_error\":\"" + mqtt_last_error() + "\"}";
@@ -598,7 +591,7 @@ void setupWebRoutes() {
 
   // Force MQTT reconnection (clears abort state)
   server.on("/api/mqtt/reconnect", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     logInfo("🔄 Force MQTT reconnect requested via web UI");
     mqtt_force_reconnect();
     server.send(200, "text/plain", "MQTT reconnection triggered");
@@ -606,7 +599,7 @@ void setupWebRoutes() {
 
   // MQTT connection test (does not save). Accepts form-encoded: host, port, user?, pass?
   server.on("/api/mqtt/test", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     if (!server.hasArg("host") || !server.hasArg("port")) {
       server.send(400, "text/plain", "host/port required");
       return;
@@ -653,16 +646,12 @@ void setupWebRoutes() {
 #if OTA_ENABLED
   // Auto update toggle
   server.on("/getAutoUpdate", []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /getAutoUpdate: Auth failed");
-      return;
-    }
     bool autoUpdate = displaySettings.getAutoUpdate();
     String result = autoUpdate ? "on" : "off";
     server.send(200, "text/plain", result);
   });
-  server.on("/setAutoUpdate", []() {
-    if (!ensureUiAuth()) return;
+  server.on("/setAutoUpdate", HTTP_POST, []() {
+    if (!ensureAdminAuth()) return;
     if (!server.hasArg("state")) {
       server.send(400, "text/plain", "Missing state");
       return;
@@ -680,10 +669,6 @@ void setupWebRoutes() {
 
   // Update channel (stable/early)
   server.on("/api/update/channel", HTTP_GET, []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /api/update/channel: Auth failed");
-      return;
-    }
     JsonDocument doc;
     String channel = displaySettings.getUpdateChannel();
     doc["channel"] = channel;
@@ -694,7 +679,7 @@ void setupWebRoutes() {
   });
 
   server.on("/api/update/channel", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     String ch;
     if (server.hasArg("channel")) {
       ch = server.arg("channel");
@@ -727,7 +712,7 @@ void setupWebRoutes() {
 
   // Fetch log
   server.on("/log", []() {
-    if (!ensureUiAuth()) {
+    if (!ensureAdminAuth()) {
       logWarn("[API] /log: Auth failed");
       return;
     }
@@ -746,7 +731,7 @@ void setupWebRoutes() {
   });
 
   server.on("/api/logs", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     logFlushFile();
     struct LogItem {
       String name;
@@ -801,7 +786,7 @@ void setupWebRoutes() {
 
   // Logs summary
   server.on("/api/logs/summary", HTTP_GET, []() {
-    if (!ensureUiAuth()) {
+    if (!ensureAdminAuth()) {
       logWarn("[API] /api/logs/summary: Auth failed");
       return;
     }
@@ -847,7 +832,7 @@ void setupWebRoutes() {
   });
 
   server.on("/api/logs/settings", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     JsonDocument doc;
     doc["retention_days"] = getLogRetentionDays();
     doc["delete_on_boot"] = getLogDeleteOnBoot();
@@ -858,7 +843,7 @@ void setupWebRoutes() {
   });
 
   server.on("/api/logs/settings", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     if (server.hasArg("retention_days")) {
       setLogRetentionDays(server.arg("retention_days").toInt());
     }
@@ -872,7 +857,6 @@ void setupWebRoutes() {
   });
 
   server.on("/buildinfo", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
     JsonDocument doc;
     doc["firmware"] = FIRMWARE_VERSION;
     doc["ui"] = getUiVersion();
@@ -882,16 +866,13 @@ void setupWebRoutes() {
     doc["environment"] = BUILD_ENV_NAME;
     doc["ui_sync_supported"] = (SUPPORT_OTA_V2 == 0);
     doc["ota_enabled"] = (bool)OTA_ENABLED;
+    doc["upload_enabled"] = (bool)UPDATE_UPLOAD_ENABLED;
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
   });
 
   server.on("/api/device/info", HTTP_GET, []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /api/device/info: Auth failed");
-      return;
-    }
     unsigned long upMs = millis();
     unsigned long upSec = upMs / 1000UL;
     unsigned long days = upSec / 86400UL;
@@ -945,7 +926,6 @@ void setupWebRoutes() {
   // once, so a language change is persisted and applied by a reboot. The
   // dialect only swaps the phrase table and takes effect immediately.
   server.on("/api/language", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
     JsonDocument doc;
     doc["active"] = LanguageSettings::activeLanguage();
     doc["stored"] = LanguageSettings::storedLanguage();
@@ -962,7 +942,6 @@ void setupWebRoutes() {
   });
 
   server.on("/api/language", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
     const String code = server.hasArg("lang") ? server.arg("lang") : String();
     if (code.length() == 0) {
       server.send(400, "text/plain", "Missing 'lang'");
@@ -987,7 +966,6 @@ void setupWebRoutes() {
   });
 
   server.on("/api/dialect", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
     JsonDocument doc;
     doc["active"] = LanguageSettings::activeDialect();
     JsonArray available = doc["available"].to<JsonArray>();
@@ -1022,7 +1000,6 @@ void setupWebRoutes() {
   });
 
   server.on("/api/dialect", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
     // Two ways in. `?dialect=<id>` sets the whole reading at once and is what
     // older clients send. `?axis=<id>&value=<v>` moves one axis and leaves the
     // others alone — the device resolves the resulting tuple, so the mapping
@@ -1063,7 +1040,7 @@ void setupWebRoutes() {
   });
 
   server.on("/api/device/register", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     String deviceId;
     String token;
     String err;
@@ -1081,7 +1058,6 @@ void setupWebRoutes() {
 
 #if OTA_ENABLED
   server.on("/api/update/status", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
     JsonDocument doc;
     doc["running"] = is_update_running();
     String out;
@@ -1107,7 +1083,7 @@ void setupWebRoutes() {
   });
 
   server.on("/log/download", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     logFlushFile();
     String path;
     if (server.hasArg("date")) {
@@ -1149,17 +1125,12 @@ void setupWebRoutes() {
 
   // Get status
   server.on("/status", []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /status: Auth failed");
-      return;
-    }
     String status = clockEnabled ? "on" : "off";
     server.send(200, "text/plain", status);
   });
 
   // Current LED status event (for dashboard)
   server.on("/api/led/event", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
     LedEvent e = ledEventGetCurrent();
     const char* name = "FirmwareCheck";
     switch (e) {
@@ -1181,7 +1152,7 @@ void setupWebRoutes() {
 
 #if defined(PRODUCT_VARIANT_LOGO)
   server.on("/api/diag/led", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
+    if (!ensureAdminAuth()) return;
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, server.arg("plain"));
     if (err) { server.send(400, "text/plain", "Invalid JSON"); return; }
@@ -1215,7 +1186,6 @@ void setupWebRoutes() {
 
   // Turn on/off
   server.on("/toggle", []() {
-    if (!ensureUiAuth()) return;
     String state = server.arg("state");
     clockEnabled = (state == "on");
     // Apply immediately
@@ -1233,8 +1203,8 @@ void setupWebRoutes() {
   });
   
   // Device restart
-  server.on("/restart", []() {
-    if (!ensureUiAuth()) return;
+  server.on("/restart", HTTP_POST, []() {
+    if (!ensureAdminAuth()) return;
     logInfo("⚠️ Restart requested via dashboard");
     if (getLogDeleteOnBoot()) {
       // Clear all log files before restart (if enabled in settings)
@@ -1269,7 +1239,6 @@ void setupWebRoutes() {
   // so it takes admin auth, same as /setUIPassword. The stored password is
   // never readable back through either.
   server.on("/api/wifi", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
     JsonDocument doc;
     doc["ssid"] = getStoredWifiSsid();
     doc["connected"] = isWiFiConnected();
@@ -1313,8 +1282,8 @@ void setupWebRoutes() {
     server.send(200, "application/json", out);
   });
 
-  server.on("/resetwifi", []() {
-    if (!ensureUiAuth()) return;
+  server.on("/resetwifi", HTTP_POST, []() {
+    if (!ensureAdminAuth()) return;
   logInfo("⚠️ WiFi reset requested via dashboard");
     server.send(200, "text/html", R"rawliteral(
       <html>
@@ -1332,7 +1301,6 @@ void setupWebRoutes() {
   });
   
   server.on("/setColor", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
     if (!server.hasArg("color")) {
       server.send(400, "text/plain", "Missing color");
       return;
@@ -1370,10 +1338,6 @@ void setupWebRoutes() {
 
   // Get current color as RRGGBB (white maps to FFFFFF)
   server.on("/getColor", HTTP_GET, []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /getColor: Auth failed");
-      return;
-    }
     uint8_t r, g, b, w;
     ledState.getRGBW(r, g, b, w);
     if (w > 0) { r = g = b = 255; }
@@ -1384,7 +1348,6 @@ void setupWebRoutes() {
   
   
   server.on("/startSequence", []() {
-    if (!ensureUiAuth()) return;
   logInfo("✨ Startup sequence started via dashboard");
     extern StartupSequence startupSequence;
     startupSequence.start();
@@ -1396,7 +1359,7 @@ void setupWebRoutes() {
     "/uploadFirmware",
     HTTP_POST,
     []() {
-      if (!ensureUiAuth()) return;
+      if (!ensureAdminAuth()) return;
       server.send(200, "text/plain", Update.hasError() ? "Firmware update failed" : "Firmware update successful. Rebooting...");
       if (!Update.hasError()) {
         delay(1000);
@@ -1404,15 +1367,17 @@ void setupWebRoutes() {
       }
     },
     []() {
-      if (!ensureUiAuth()) return;
       HTTPUpload& upload = server.upload();
 
       if (upload.status == UPLOAD_FILE_START) {
+        if (!beginAuthorizedUpload()) return;
         logInfo("📂 Upload started: " + upload.filename);
         if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
           logError("❌ Update.begin() failed");
           Update.printError(Serial);
         }
+      } else if (!g_uploadAuthorized) {
+        return;
       } else if (upload.status == UPLOAD_FILE_WRITE) {
         size_t written = Update.write(upload.buf, upload.currentSize);
         if (written != upload.currentSize) {
@@ -1437,7 +1402,7 @@ void setupWebRoutes() {
     "/uploadFs",
     HTTP_POST,
     []() {
-      if (!ensureUiAuth()) return;
+      if (!ensureAdminAuth()) return;
       server.send(200, "text/plain", Update.hasError() ? "Filesystem update failed" : "Filesystem update successful. Rebooting...");
       if (!Update.hasError()) {
         delay(1000);
@@ -1445,9 +1410,9 @@ void setupWebRoutes() {
       }
     },
     []() {
-      if (!ensureUiAuth()) return;
       HTTPUpload& upload = server.upload();
       if (upload.status == UPLOAD_FILE_START) {
+        if (!beginAuthorizedUpload()) return;
         logInfo("📂 Filesystem upload started: " + upload.filename);
         // Same stale-mount hazard as the OTA fs path: the write below
         // replaces the littlefs partition under the live mount. Quiesce
@@ -1458,6 +1423,8 @@ void setupWebRoutes() {
           logError("❌ Update.begin(U_SPIFFS) failed");
           Update.printError(Serial);
         }
+      } else if (!g_uploadAuthorized) {
+        return;
       } else if (upload.status == UPLOAD_FILE_WRITE) {
         size_t written = Update.write(upload.buf, upload.currentSize);
         if (written != upload.currentSize) {
@@ -1489,8 +1456,8 @@ void setupWebRoutes() {
 
 
 #if OTA_ENABLED
-  server.on("/checkForUpdate", HTTP_ANY, []() {
-    if (!ensureUiAuth()) return;
+  server.on("/checkForUpdate", HTTP_POST, []() {
+    if (!ensureAdminAuth()) return;
     if (is_update_running()) {
       server.send(409, "text/plain", "Firmware update already running");
       return;
@@ -1558,16 +1525,11 @@ void setupWebRoutes() {
 #endif
 
   server.on("/getBrightness", []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /getBrightness: Auth failed");
-      return;
-    }
     uint8_t brightness = ledState.getBrightness();
     server.send(200, "text/plain", String(brightness));
   });  
 
   server.on("/setBrightness", []() {
-    if (!ensureUiAuth()) return;
     if (!server.hasArg("level")) {
       server.send(400, "text/plain", "Missing brightness level");
       return;
@@ -1589,12 +1551,10 @@ void setupWebRoutes() {
 
 #if defined(PRODUCT_VARIANT_LOGO)
   server.on("/logo/state", HTTP_GET, []() {
-    if (!ensureUiAuth()) return;
     sendLogoState();
   });
 
   server.on("/logo/state", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
     if (!server.hasArg("plain")) {
       server.send(400, "text/plain", "Missing body");
       return;
@@ -1653,29 +1613,20 @@ void setupWebRoutes() {
 
   // Expose firmware version
   server.on("/version", []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /version: Auth failed");
-      return;
-    }
     server.send(200, "text/plain", FIRMWARE_VERSION);
   });
 
   // UI version from config
   server.on("/uiversion", []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /uiversion: Auth failed");
-      return;
-    }
     server.send(200, "text/plain", getUiVersion());
   });
 
   // Sell mode endpoints (force SELL_MODE_HOUR:SELL_MODE_MINUTE display)
   server.on("/getSellMode", []() {
-    if (!ensureUiAuth()) return;
     server.send(200, "text/plain", displaySettings.isSellMode() ? "on" : "off");
   });
-  server.on("/setSellMode", []() {
-    if (!ensureUiAuth()) return;
+  server.on("/setSellMode", HTTP_POST, []() {
+    if (!ensureAdminAuth()) return;
     if (!server.hasArg("state")) {
       server.send(400, "text/plain", "Missing state");
       return;
@@ -1700,16 +1651,11 @@ void setupWebRoutes() {
 
   // Word-by-word animation toggle
   server.on("/getAnimate", []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /getAnimate: Auth failed");
-      return;
-    }
     bool animate = displaySettings.getAnimateWords();
     String result = animate ? "on" : "off";
     server.send(200, "text/plain", result);
   });
   server.on("/setAnimate", []() {
-    if (!ensureUiAuth()) return;
     if (!server.hasArg("state")) {
       server.send(400, "text/plain", "Missing state");
       return;
@@ -1724,15 +1670,10 @@ void setupWebRoutes() {
 
   // Night mode configuration
   server.on("/getNightModeConfig", HTTP_GET, []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /getNightModeConfig: Auth failed");
-      return;
-    }
     sendNightModeConfig();
   });
 
   server.on("/setNightModeConfig", HTTP_POST, []() {
-    if (!ensureUiAuth()) return;
     if (!server.hasArg("plain")) {
       server.send(400, "text/plain", "Missing body");
       return;
@@ -1854,10 +1795,6 @@ void setupWebRoutes() {
 
   // Het Is duration (0..360 seconds; 0=never, 360=always)
   server.on("/getHetIsDuration", []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /getHetIsDuration: Auth failed");
-      return;
-    }
 #if defined(PRODUCT_VARIANT_MINI)
     server.send(404, "text/plain", "HET IS not supported on this product");
     return;
@@ -1867,7 +1804,6 @@ void setupWebRoutes() {
   });
 
   server.on("/setHetIsDuration", []() {
-    if (!ensureUiAuth()) return;
 #if defined(PRODUCT_VARIANT_MINI)
     server.send(404, "text/plain", "HET IS not supported on this product");
     return;
@@ -1883,8 +1819,8 @@ void setupWebRoutes() {
     server.send(200, "text/plain", "OK");
   });
 
-  server.on("/setLogLevel", HTTP_ANY, []() {
-    if (!ensureUiAuth()) return;
+  server.on("/setLogLevel", HTTP_POST, []() {
+    if (!ensureAdminAuth()) return;
     if (!server.hasArg("level")) {
       server.send(400, "text/plain", "Missing log level");
       return;
@@ -1909,10 +1845,6 @@ void setupWebRoutes() {
   });
 
   server.on("/getLogLevel", HTTP_GET, []() {
-    if (!ensureUiAuth()) {
-      logWarn("[API] /getLogLevel: Auth failed");
-      return;
-    }
     // Return current level as string
     String s = "INFO";
     extern LogLevel LOG_LEVEL; // declared in log.cpp
