@@ -7,6 +7,7 @@
 #define ESP32
 #endif
 #include <WiFiManager.h>
+#include "wifi_portal_lockdown.h"
 #endif
 
 #include "network_init.h"
@@ -219,6 +220,7 @@ void initNetwork() {
 #if WIFI_MANAGER_ENABLED
   auto& wm = getManager();
 
+  lockDownWifiPortal(wm);
   wm.setConfigPortalBlocking(false);
   wm.setAPClientCheck(false);  // allow AP even when STA disconnected
   wm.setCaptivePortalEnable(true);

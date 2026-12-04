@@ -16,7 +16,7 @@
 #include <WiFiClient.h>
 #include <WiFiServer.h>
 #include <time.h>
-#if OTA_ENABLED
+#if NETWORK_OTA_ENABLED
 #include <ArduinoOTA.h>
 #endif
 #include <WebServer.h>
@@ -60,7 +60,7 @@ void setup() {
 
   initBleProvisioning();
   initNetwork();              // WiFiManager (WiFi-instellingen en verbinding)
-#if OTA_ENABLED
+#if NETWORK_OTA_ENABLED
   initOTA();                  // OTA (Over-the-air updates)
   
   // Register flush handler for OTA start

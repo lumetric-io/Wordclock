@@ -41,8 +41,8 @@
         <li>Critical endpoints remain accessible only with this password.</li>
       </ul>
       <div class="mt-4 grid grid-cols-2 gap-2">
-        <a class="py-2 rounded bg-yellow-500 text-white text-center hover:bg-yellow-600" href="/restart">🔁 Restart</a>
-        <a class="py-2 rounded bg-blue-500 text-white text-center hover:bg-blue-600" href="/resetwifi">📶 Reset WiFi</a>
+        <button type="button" class="py-2 rounded bg-yellow-500 text-white text-center hover:bg-yellow-600" onclick="if(confirm('Restart?'))fetch('/restart',{method:'POST'})">🔁 Restart</button>
+        <button type="button" class="py-2 rounded bg-blue-500 text-white text-center hover:bg-blue-600" onclick="if(confirm('Reset WiFi?'))fetch('/resetwifi',{method:'POST'})">📶 Reset WiFi</button>
         <a class="py-2 rounded bg-purple-500 text-white text-center hover:bg-purple-600" href="/startSequence">✨ Start Sequence</a>
         <button class="py-2 rounded bg-gray-700 text-white text-center hover:bg-gray-800 relative" id="updateBtnAdm">
           <span id="updateBtnLabel">⬆️ Update</span>
@@ -272,7 +272,7 @@
             preVersion = await getVersion();
           } catch (e) {
           }
-          const r = await fetch('/checkForUpdate');
+          const r = await fetch('/checkForUpdate', { method: 'POST' });
           if (r.ok) {
             if (updateStatusEl) updateStatusEl.textContent = 'Update started. Device will reboot shortly…';
             if (updateBtnMsg) updateBtnMsg.textContent = 'Running…';
@@ -369,7 +369,7 @@
       if (sell) sell.checked = (v.trim() === 'on');
     });
     sell.addEventListener('change', () => {
-      fetch(`/setSellMode?state=${sell.checked ? 'on' : 'off'}`)
+      fetch(`/setSellMode?state=${sell.checked ? 'on' : 'off'}`, { method: 'POST' })
         .then(() => {
           // no-op; device display updates immediately
         });

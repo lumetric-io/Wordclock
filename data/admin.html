@@ -51,8 +51,8 @@
           <span class="label" data-i18n="admin.actions.label">Run</span>
           <div class="section-body">
             <div class="btn-row">
-              <a class="btn line" href="/restart" data-i18n="admin.actions.restart">Restart</a>
-              <a class="btn line" href="/resetwifi" data-i18n="admin.actions.reset_wifi">Reset Wi-Fi</a>
+              <button type="button" class="btn line" data-post="/restart" data-i18n="admin.actions.restart">Restart</button>
+              <button type="button" class="btn line" data-post="/resetwifi" data-i18n="admin.actions.reset_wifi">Reset Wi-Fi</button>
               <a class="btn line" href="/startSequence" data-i18n="admin.actions.start_sequence">Start sequence</a>
               <button class="btn" id="updateBtnAdm">
                 <span id="updateBtnLabel" data-i18n="admin.actions.update">Update</span>
@@ -60,6 +60,7 @@
               </button>
             </div>
             <p id="updateBtnMsg" class="help"></p>
+            <p id="updateStatus" class="help"></p>
             <a class="btn line block" href="/update.html" id="updatePageLink" data-i18n="admin.actions.open_update">Open update page</a>
           </div>
         </div>
@@ -129,29 +130,6 @@
               <span class="text-err" data-i18n="admin.channel.develop">Develop — may render the clock unusable; recovery not guaranteed</span>
             </label>
             <p id="updateChannelStatusAdmin" class="help" data-i18n="admin.channel.default_help">Default: stable. Early/Develop may be unstable.</p>
-          </div>
-        </div>
-      </section>
-<section class="chapter">
-        <header class="section-head">
-          <span class="section-num">06</span>
-          <h2 class="section-title" data-i18n="admin.upload.title">Upload</h2>
-        </header>
-        <div class="section-aside">
-          <span class="label" data-i18n="admin.upload.label_fw">Firmware</span>
-          <div class="section-body">
-            <form action="/uploadFirmware" method="POST" enctype="multipart/form-data" class="field">
-              <input type="file" name="firmwareFile" accept=".bin" required />
-              <button type="submit" class="btn ghost" data-i18n="admin.upload.fw_btn">Upload firmware</button>
-            </form>
-            <p id="updateStatus" class="help"></p>
-            <hr class="h-rule" />
-            <span class="label" data-i18n="admin.upload.label_ui">UI (LittleFS)</span>
-            <form action="/uploadFs" method="POST" enctype="multipart/form-data" class="field">
-              <input type="file" name="filesystemFile" accept=".bin" required />
-              <button type="submit" class="btn ghost" data-i18n="admin.upload.ui_btn">Upload UI image</button>
-            </form>
-            <p id="updateFsStatus" class="help"></p>
           </div>
         </div>
       </section>
@@ -364,7 +342,7 @@
           let preUptime = null, preVersion = null;
           try { const info = await getDeviceInfo(); preUptime = info.uptime_ms; } catch (e) {}
           try { preVersion = await getVersion(); } catch (e) {}
-          const r = await fetch('/checkForUpdate');
+          const r = await fetch('/checkForUpdate', { method: 'POST' });
           if (r.ok) {
             if (updateStatusEl) updateStatusEl.textContent = T('admin.ota.started', 'Update started. Device will reboot shortly…');
             if (updateBtnMsg) updateBtnMsg.textContent = T('admin.ota.running', 'Running…');
@@ -452,7 +430,7 @@
     // Sell mode
     const sell = document.getElementById('sellMode');
     fetch('/getSellMode').then(r => r.text()).then(v => { if (sell) sell.checked = (v.trim() === 'on'); });
-    if (sell) sell.addEventListener('change', () => fetch(`/setSellMode?state=${sell.checked ? 'on' : 'off'}`));
+    if (sell) sell.addEventListener('change', () => fetch(`/setSellMode?state=${sell.checked ? 'on' : 'off'}`, { method: 'POST' }));
 
     // Sync UI
     const syncBtn = document.getElementById('syncUiBtn');
@@ -540,9 +518,23 @@
           if (!(await saveWifi())) return;
           if (!confirm(T('admin.wifi.confirm_restart', 'Restart now? The clock leaves this network and comes back on the new one.'))) return;
           setWifiMsg(T('admin.wifi.restarting', 'Restarting…'));
-          fetch('/restart').catch(() => {});
+          fetch('/restart', { method: 'POST' }).catch(() => {});
         });
       }
+      // Restart and Reset Wi-Fi are POST-only on the device: a plain link (GET)
+      // could be fired by any page the browser happens to load.
+      const POST_CONFIRM = {
+        '/restart': ['dashboard.actions.restart_confirm', 'Restart Wordclock?'],
+        '/resetwifi': ['dashboard.actions.reset_wifi_confirm', 'Reset Wi-Fi?'],
+      };
+      document.querySelectorAll('[data-post]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const path = btn.getAttribute('data-post');
+          const c = POST_CONFIRM[path];
+          if (c && !confirm(T(c[0], c[1]))) return;
+          fetch(path, { method: 'POST' }).catch(() => {});
+        });
+      });
       loadWifi();
       document.addEventListener('chronolett:lang', renderStoredSsid);
     }
@@ -830,6 +822,9 @@
         const updatePageLink = document.getElementById('updatePageLink');
         if (syncSection && info.ui_sync_supported === false) syncSection.classList.add('hidden');
         const installBootstrapSection = document.getElementById('installBootstrapSection');
+        // Manual upload is compiled out of release builds; the page only exists
+        // where the firmware says so.
+        if (updatePageLink && info.upload_enabled !== true) updatePageLink.classList.add('hidden');
         if (info.ota_enabled === false) {
           if (syncSection) syncSection.classList.add('hidden');
           if (channelSection) channelSection.classList.add('hidden');

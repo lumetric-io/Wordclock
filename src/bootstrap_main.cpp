@@ -13,6 +13,7 @@
 
 #if WIFI_MANAGER_ENABLED
 #include <WiFiManager.h>
+#include "wifi_portal_lockdown.h"
 #endif
 
 #include "config.h"
@@ -79,6 +80,7 @@ void connectWifi() {
   // Path 2: blocking portal. Factory operator joins the AP, configures
   // Wi-Fi, then returns to the device's STA URL.
   WiFiManager wm;
+  lockDownWifiPortal(wm);
   wm.setConfigPortalTimeout(0);   // never timeout — operator is in front of device
   wm.setBreakAfterConfig(true);
   logInfo(String("[bootstrap] Starting Wi-Fi portal (SSID: ") + kPortalSsid + ")…");

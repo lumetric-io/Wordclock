@@ -925,10 +925,10 @@
     // Night mode wordt geladen via dataLoader
 
     document.getElementById('restartBtn').onclick = () => {
-      if (confirm('Restart Wordclock?')) fetch('/restart');
+      if (confirm('Restart Wordclock?')) fetch('/restart', { method: 'POST' });
     };
     document.getElementById('resetWifiBtn').onclick = () => {
-      if (confirm('Reset WiFi?')) fetch('/resetwifi');
+      if (confirm('Reset WiFi?')) fetch('/resetwifi', { method: 'POST' });
     };
     document.getElementById('startSequenceBtn').onclick = () => fetch('/startSequence');
     const checkBtn = document.getElementById('checkUpdateBtn');
@@ -1012,7 +1012,7 @@
             preVersion = await getVersion();
           } catch (e) {
           }
-          const r = await fetch('/checkForUpdate');
+          const r = await fetch('/checkForUpdate', { method: 'POST' });
           if (r.ok) {
             updateStatusEl.textContent = 'Update started (if available).';
             const result = await waitForUpdateCompletion(preUptime, preVersion);
@@ -1044,7 +1044,7 @@
       autoUpdCb.addEventListener('change', async () => {
         const desired = autoUpdCb.checked;
         try {
-          const res = await fetch(`/setAutoUpdate?state=${desired ? 'on' : 'off'}`);
+          const res = await fetch(`/setAutoUpdate?state=${desired ? 'on' : 'off'}`, { method: 'POST' });
           if (!res.ok) throw new Error('HTTP ' + res.status);
         } catch (e) {
           autoUpdCb.checked = !desired; // revert on failure so UI matches device state

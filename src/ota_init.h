@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if OTA_ENABLED
+#if NETWORK_OTA_ENABLED
 #include <ArduinoOTA.h>
 #include "log.h"
 #include "secrets.h"

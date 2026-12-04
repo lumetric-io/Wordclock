@@ -99,8 +99,24 @@
 #define WIFI_MANAGER_ENABLED 1
 #endif
 
+// Manual firmware/filesystem upload over HTTP. Off in every release build: an
+// uploaded image carries no signature, and nobody needs to hand-upload a
+// binary at a customer's. Build with -DUPDATE_UPLOAD_ENABLED=1 on the bench.
 #ifndef UPDATE_UPLOAD_ENABLED
-#define UPDATE_UPLOAD_ENABLED 1
+#define UPDATE_UPLOAD_ENABLED 0
+#endif
+
+// ArduinoOTA (espota push on OTA_PORT). Off in every release build: its
+// password is one value for the whole fleet. Build with
+// -DNETWORK_OTA_ENABLED=1 on the bench. Unrelated to OTA_ENABLED, which is the
+// clock pulling its own updates over HTTP.
+#ifndef NETWORK_OTA_ENABLED
+#define NETWORK_OTA_ENABLED 0
+#endif
+
+// How long after power-up /factoryreset works without admin credentials.
+#ifndef FACTORY_RESET_OPEN_WINDOW_MS
+#define FACTORY_RESET_OPEN_WINDOW_MS 600000UL
 #endif
 
 #ifndef DATA_PIN

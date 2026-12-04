@@ -7,7 +7,7 @@
 #include <ESPmDNS.h>
 #include <WebServer.h>
 
-#if OTA_ENABLED
+#if NETWORK_OTA_ENABLED
 #include <ArduinoOTA.h>
 #endif
 
@@ -56,9 +56,11 @@ time_t g_lastFirmwareCheck = 0;
 // Only called with Wi-Fi up. Leaves g_mdnsRegistered false on failure so the
 // loop retries, throttled by MDNS_RETRY_INTERVAL_MS.
 void startMdns() {
+  // end() only when re-registering. In a bench build with NETWORK_OTA_ENABLED,
   // ArduinoOTA has already brought the mDNS stack up and registered
-  // _arduino._tcp by the time this first runs, so end() is right only when
-  // re-registering — on the first pass it would take OTA discovery with it.
+  // _arduino._tcp by the time this first runs, and an end() on the first pass
+  // would take OTA discovery with it. In a release build nothing has started
+  // mDNS before this point and the begin() below is the first.
   static bool registeredBefore = false;
   if (registeredBefore) {
     MDNS.end();
@@ -231,7 +233,7 @@ void runtimeHandleOnlineServices(WebServer& server, unsigned long nowMs) {
   if (g_serverInitialized) {
     server.handleClient();
   }
-#if OTA_ENABLED
+#if NETWORK_OTA_ENABLED
   ArduinoOTA.handle();
 #endif
   mqttEventLoop();
