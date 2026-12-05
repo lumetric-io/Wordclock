@@ -263,11 +263,31 @@ TEST(OtaVersion, ReleaseCandidatesOrderBelowTheirRelease) {
   EXPECT_TRUE(versionIsNewer("nextgen-50x50-26.09.02-rc.1", "nextgen-50x50-26.09.01"));
 }
 
+// The shapes on the live channels on 2026-12-05, and the suffixes
+// publish-ota.sh adds for the develop and early channels.
+TEST(OtaVersion, HandlesEveryShapeThePipelineProduces) {
+  EXPECT_TRUE(versionIsNewer("nextgen-50x50-26.08.27", "nextgen-50x50-26.08.20-dev.7"));
+  EXPECT_TRUE(versionIsNewer("nextgen-50x50-26.08.20-dev.8", "nextgen-50x50-26.08.20-dev.7"));
+  EXPECT_FALSE(versionIsNewer("nextgen-50x50-26.08.20-dev.7", "nextgen-50x50-26.08.20-dev.7"));
+  EXPECT_TRUE(versionIsNewer("nextgen-50x50-26.09.01-rc.1", "nextgen-50x50-26.09.01-dev.9"));
+  EXPECT_FALSE(versionIsNewer("nextgen-50x50-26.09.01-dev.9", "nextgen-50x50-26.09.01-rc.1"));
+  EXPECT_TRUE(versionIsNewer("nextgen-50x50-26.12.10-early", "nextgen-50x50-26.12.09"));
+  EXPECT_TRUE(versionIsNewer("nextgen-50x50-26.12.10", "nextgen-50x50-26.12.10-early"));
+  EXPECT_FALSE(versionIsNewer("nextgen-50x50-26.12.10-early", "nextgen-50x50-26.12.10"));
+  EXPECT_TRUE(versionIsNewer("nextgen-50x50-26.12.10-dev", "nextgen-50x50-26.12.09-rc.3"));
+  EXPECT_TRUE(versionIsNewer("nextgen-logo-105x105-26.12.1", "nextgen-logo-105x105-26.8.26"));
+  EXPECT_TRUE(versionIsNewer("nextgen-50x50-26.12.10-rc.2+build5", "nextgen-50x50-26.12.10-rc.1"));
+  EXPECT_TRUE(versionIsNewer("nextgen-50x50-26.12.10-beta.1", "nextgen-50x50-26.12.09"));
+}
+
 TEST(OtaVersion, UnparseableIsNeverNewer) {
   EXPECT_FALSE(versionIsNewer("", "nextgen-50x50-26.12.10"));
   EXPECT_FALSE(versionIsNewer("latest", "nextgen-50x50-26.12.10"));
   EXPECT_FALSE(versionIsNewer("nextgen-50x50-99.99", "nextgen-50x50-26.12.10"));
-  EXPECT_FALSE(versionIsNewer("nextgen-50x50-99.99.99-beta", "nextgen-50x50-26.12.10"));
+  EXPECT_FALSE(versionIsNewer("nextgen-50x50-99.99.99-", "nextgen-50x50-26.12.10"));
+  EXPECT_FALSE(versionIsNewer("nextgen-50x50-99.99.99-rc.", "nextgen-50x50-26.12.10"));
+  EXPECT_FALSE(versionIsNewer("nextgen-50x50-99.99.99-rc.1.2", "nextgen-50x50-26.12.10"));
+  EXPECT_FALSE(versionIsNewer("nextgen-50x50-99.99.99 ", "nextgen-50x50-26.12.10"));
   EXPECT_FALSE(versionIsNewer("nextgen-50x50-99.99.99", "garbage"));
   EXPECT_FALSE(versionIsNewer(nullptr, "nextgen-50x50-26.12.10"));
   EXPECT_FALSE(versionIsNewer("nextgen-50x50-9999999.1.1", "nextgen-50x50-26.12.10"));

@@ -172,17 +172,31 @@ run_pass() {
 PUSH_SRC="$OTA_STAGE/"
 PUSH_DST="$OTA_TARGET"
 
+# The two hosts must never receive each other's tree: the URLs are baked into
+# the manifests, and the signed host must not serve anything unsigned. The
+# check reads staging only and runs for dry runs too.
+if [[ "${OTA_TARGET%/}" == */ota-signed ]]; then
+  "$PROJECT_ROOT/tools/check_ota_signatures.sh" "$OTA_STAGE" \
+    || die "staging tree is not fit for the signed host; nothing was sent"
+elif grep -rlqs --include='*.json' 'https://ota\.chronolett\.com' "$OTA_STAGE"; then
+  die "staging tree $OTA_STAGE holds manifests for the signed host,
+   but the target is $OTA_TARGET. Nothing was sent."
+fi
+
 echo "=== OTA sync ==="
 echo "  Staging : $PUSH_SRC"
 echo "  Target  : $PUSH_DST"
 echo "  Mode    : $($DRY_RUN && echo 'dry-run (nothing is written)' || echo 'live')"
 echo
 
-run_pass "pass 1/2  binaries (everything except *.json)" --exclude='*.json'
+# A signature travels with its manifest, in the second pass: a manifest and a
+# signature from two different publishes do not verify, and a clock that polls
+# in between would refuse the update until the next check.
+run_pass "pass 1/2  binaries (everything except *.json, *.sig)" --exclude='*.json' --exclude='*.sig'
 BIN_COUNT=$PASS_COUNT
 
-run_pass "pass 2/2  manifests and channels (*.json only)" \
-  --include='*/' --include='*.json' --exclude='*'
+run_pass "pass 2/2  manifests, signatures and channels" \
+  --include='*/' --include='*.json' --include='*.sig' --exclude='*'
 JSON_COUNT=$PASS_COUNT
 
 echo "=== Summary ==="

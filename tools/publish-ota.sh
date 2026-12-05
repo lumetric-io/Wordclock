@@ -6,7 +6,46 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # of the live server. Defaults to the real root, so a normal release is
 # unaffected.
 OTA_ROOT="${OTA_ROOT:-/srv/ota}"
-OTA_BASE_URL="http://ota2.chronolett.com"
+# Two hosts, two trees, never mixed:
+#   http://ota2.chronolett.com   /srv/ota          unsigned, what firmware
+#                                                  from before signed updates
+#                                                  polls (the default here)
+#   https://ota.chronolett.com   /srv/ota-signed   every manifest signed
+# The URLs inside a manifest are part of what gets signed, so a tree is built
+# for one host and cannot be copied to the other. Publishing for the signed
+# host:
+#   OTA_ROOT=dist/ota-signed-stage OTA_BASE_URL=https://ota.chronolett.com \
+#     tools/publish-ota.sh ...
+#   OTA_STAGE=dist/ota-signed-stage OTA_TARGET=vps-ota:/srv/ota-signed/ \
+#     tools/sync-ota.sh
+OTA_BASE_URL="${OTA_BASE_URL:-http://ota2.chronolett.com}"
+OTA_BASE_URL="${OTA_BASE_URL%/}"
+
+SIGN_MANIFESTS=false
+if [[ "$OTA_BASE_URL" == "https://ota.chronolett.com" ]]; then
+  SIGN_MANIFESTS=true
+  if [[ "$OTA_ROOT" == "/srv/ota" || "$OTA_ROOT" == *"/ota-stage" ]]; then
+    echo "❌ OTA_BASE_URL is the signed host but OTA_ROOT ($OTA_ROOT) is the ota2 tree." >&2
+    echo "   Use a separate tree, e.g. OTA_ROOT=dist/ota-signed-stage." >&2
+    exit 1
+  fi
+  if [[ ! -f "${OTA_SIGNING_DIR:-$HOME/.config/chronolett-ota-signing}/active.key.pem" ]]; then
+    echo "❌ Publishing for the signed host needs the signing key (tools/ota-keygen.sh)." >&2
+    exit 1
+  fi
+elif [[ "$OTA_BASE_URL" != "http://ota2.chronolett.com" ]]; then
+  echo "❌ Unknown OTA_BASE_URL: $OTA_BASE_URL" >&2
+  exit 1
+fi
+
+# Signs a freshly written manifest when publishing for the signed host. A
+# failure stops the publish before the channel file is touched, so a channel
+# never points at a manifest without a valid signature.
+sign_manifest() {
+  [[ "$SIGN_MANIFESTS" == true ]] || return 0
+  "$PROJECT_ROOT/tools/sign-artifact.sh" "$1" || { echo "❌ signing failed: $1" >&2; exit 1; }
+  own_web "$1.sig"
+}
 
 # Writes to the live tree need root and must stay owned by www-data for nginx.
 # A scratch OTA_ROOT needs neither, and demanding sudo there would make the
@@ -765,6 +804,7 @@ if [[ -n "$FW_VERSION" ]]; then
   "url": "$OTA_BASE_URL/$PRODUCT/artifacts/$FW_VERSION/firmware.bin"
 }
 EOF
+  sign_manifest "$ARTIFACT_DIR/manifest.json"
 fi
 
 # -------------------------
@@ -791,6 +831,7 @@ $SUDO tee "$ARTIFACT_DIR/fs.json" > /dev/null <<EOF
   "url": "$OTA_BASE_URL/$PRODUCT/artifacts/$ARTIFACT_VERSION/fs.bin"
 }
 EOF
+sign_manifest "$ARTIFACT_DIR/fs.json"
 fi
 
 # -------------------------

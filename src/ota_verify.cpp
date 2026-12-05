@@ -63,7 +63,9 @@ bool copyField(const char* src, char* dst, size_t cap) {
 
 struct ParsedVersion {
   int core[3];
-  int rc;  // candidate number; a release is INT32_MAX so it outranks them
+  bool release;   // no pre-release tag
+  char tag[16];   // "rc", "dev", "early", "beta", ...
+  int number;     // the N of "-rc.N"; 0 when the tag has none
 };
 
 bool readNumber(const char*& p, int& out) {
@@ -79,18 +81,35 @@ bool readNumber(const char*& p, int& out) {
   return true;
 }
 
-// Matches N.N.N or N.N.N-rc.N at `p`, to the end of the string.
+bool isLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
+// Matches N.N.N, optionally followed by -tag or -tag.N, optionally followed by
+// +build (ignored), at `p` and through to the end of the string. These are the
+// shapes release.sh and publish-ota.sh produce: 26.12.10, 26.12.10-rc.2,
+// 26.8.20-dev.7, 26.12.10-early.
 bool parseAt(const char* p, ParsedVersion& out) {
   if (!readNumber(p, out.core[0]) || *p++ != '.') return false;
   if (!readNumber(p, out.core[1]) || *p++ != '.') return false;
   if (!readNumber(p, out.core[2])) return false;
-  if (*p == '\0') {
-    out.rc = INT32_MAX;
-    return true;
+  out.release = true;
+  out.tag[0] = '\0';
+  out.number = 0;
+  if (*p == '-') {
+    ++p;
+    size_t n = 0;
+    while (isLetter(*p)) {
+      if (n + 1 >= sizeof(out.tag)) return false;
+      out.tag[n++] = *p++;
+    }
+    if (n == 0) return false;
+    out.tag[n] = '\0';
+    out.release = false;
+    if (*p == '.') {
+      ++p;
+      if (!readNumber(p, out.number)) return false;
+    }
   }
-  if (strncmp(p, "-rc.", 4) != 0) return false;
-  p += 4;
-  return readNumber(p, out.rc) && *p == '\0';
+  return *p == '\0' || *p == '+';
 }
 
 bool parseVersion(const char* v, ParsedVersion& out) {
@@ -130,7 +149,14 @@ bool versionIsNewer(const char* remote, const char* current) {
   for (int i = 0; i < 3; ++i) {
     if (r.core[i] != c.core[i]) return r.core[i] > c.core[i];
   }
-  return r.rc > c.rc;
+  // Same date. A release outranks every pre-release of that date; among
+  // pre-releases the tag orders alphabetically (dev < early < rc), then the
+  // number.
+  if (r.release != c.release) return r.release;
+  if (r.release) return false;
+  const int t = strcmp(r.tag, c.tag);
+  if (t != 0) return t > 0;
+  return r.number > c.number;
 }
 
 Result verifyManifest(const uint8_t* body, size_t len, const char* sigText,

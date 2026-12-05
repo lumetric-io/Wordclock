@@ -40,6 +40,14 @@
 #define OTA_ENABLED 1
 #endif
 
+// Where updates come from. Fixed here and not in secrets.h: together with the
+// keys in ota_pubkeys.h and the roots in ota_roots.h this is what decides which
+// firmware a clock will accept, so it belongs in the reviewed source. The old
+// OTA_BASE_URL (http, ota2) is no longer read by the nextgen update path.
+#ifndef OTA_SIGNED_BASE_URL
+#define OTA_SIGNED_BASE_URL "https://ota.chronolett.com"
+#endif
+
 #ifndef OTA2_NO_CACHE_HEADERS
 #define OTA2_NO_CACHE_HEADERS 1
 #endif

@@ -47,11 +47,20 @@ void syncUiFilesFromConfiguredVersion() {}
 #include <algorithm>
 #include <cstring>
 #include <cctype>
+#include <memory>
+#include <new>
 #include "log.h"
 #include "secrets.h"
 #include "display_settings.h"
 #include "grid_layout.h"
 #include "system_utils.h"
+#if SUPPORT_OTA_V2
+#include <mbedtls/sha256.h>
+#include "ota_pubkeys.h"
+#include "ota_roots.h"
+#include "ota_verify.h"
+#include "ota_verify_sodium.h"
+#endif
 
 static const char* FS_IMAGE_VERSION_FILE = "/.fs_image_version";
 
@@ -259,72 +268,7 @@ static bool fetchManifest(JsonDocument& doc, WiFiClientSecure& client, const Str
 
 #endif
 
-static String buildOta2ChannelUrl(const String& productId, const String& channel) {
-  String url = String(OTA_BASE_URL);
-  if (!url.endsWith("/")) url += "/";
-  url += productId;
-  url += "/channels/";
-  url += channel;
-  url += ".json";
-  return url;
-}
-
-static bool fetchJsonByUrl(JsonDocument& doc, WiFiClient& client, const String& url, const char* label) {
-  HTTPClient http;
-  http.setTimeout(15000);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.addHeader("Accept-Encoding", "identity");
-#if SUPPORT_OTA_V2 && OTA2_NO_CACHE_HEADERS
-  http.addHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-  http.addHeader("Pragma", "no-cache");
-  http.addHeader("Expires", "0");
-#endif
-  if (!http.begin(client, url)) {
-    logError(String("Failed to begin ") + label + " request");
-    return false;
-  }
-  int code = http.GET();
-  if (code != 200) {
-    logError(String("Failed to GET ") + label + ": HTTP " + String(code));
-    logError(String(label) + " URL: " + url);
-    http.end();
-    return false;
-  }
-  String payload = http.getString();
-  http.end();
-  if (payload.length() == 0) {
-    logError(String(label) + " body is empty");
-    return false;
-  }
-  DeserializationError err = deserializeJson(doc, payload);
-  if (err) {
-    logError(String(label) + " JSON parse error: " + err.c_str());
-    logError(String(label) + " size: " + String(payload.length()));
-    String preview = payload.substring(0, 200);
-    logError(String(label) + " preview: " + preview);
-    return false;
-  }
-  return true;
-}
-
-// Fetch the channel JSON for an arbitrary productId/channel. Used both by
-// the device's per-product OTA loop (productId == PRODUCT_ID) and by the
-// nextgen-bootstrap firmware (productId chosen by the operator at first
-// flash). Caller is responsible for any product-specific logging since
-// bootstrap has no grid/displaySettings to query.
-static bool fetchOta2Channel(JsonDocument& doc, WiFiClient& client,
-                             const String& productId, const String& channel) {
-  const String url = buildOta2ChannelUrl(productId, channel);
-  logDebug(String("OTA product: ") + productId);
-  logDebug("OTA channel URL: " + url);
-  return fetchJsonByUrl(doc, client, url, "channel info");
-}
-
-static bool fetchOta2Artifact(JsonDocument& doc, WiFiClient& client, const String& url) {
-  logDebug("OTA artifact URL: " + url);
-  return fetchJsonByUrl(doc, client, url, "artifact manifest");
-}
-
+#if SUPPORT_OTA_V2 == 0
 static std::vector<int> parseVersionCore(const String& version) {
   std::vector<int> parts;
   int current = 0;
@@ -363,113 +307,277 @@ static bool isVersionNewer(const String& remote, const String& current) {
   // Same numeric core but different full string (e.g. suffix change) -> update.
   return true;
 }
-
-static bool performHttpOta(const String& firmwareUrl, WiFiClient& client) {
-  HTTPClient http;
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.setTimeout(15000);
-#if SUPPORT_OTA_V2 && OTA2_NO_CACHE_HEADERS
-  http.addHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-  http.addHeader("Pragma", "no-cache");
-  http.addHeader("Expires", "0");
 #endif
-  if (!http.begin(client, firmwareUrl)) {
-    logError("❌ http.begin failed");
-    return false;
-  }
-  int code = http.GET();
-  if (code != 200) {
-    logError("❌ Firmware download failed: HTTP " + String(code));
-    http.end();
-    return false;
-  }
 
-  int contentLength = http.getSize();
-  if (contentLength <= 0) {
-    logError("❌ Invalid firmware size");
-    http.end();
-    return false;
-  }
+#if SUPPORT_OTA_V2
+// ─────────────────────────────────────────────────────────────────────
+// Signed updates.
+//
+// Three things have to hold before a byte from the network is trusted:
+//   1. The connection is TLS to the update host, checked against the roots in
+//      ota_roots.h. There is no fallback to http and no setInsecure().
+//   2. The manifest carries an Ed25519 signature by a key in ota_pubkeys.h.
+//      Nothing in a manifest is read before that (otaverify::verifyManifest).
+//   3. The binary has the size and SHA-256 the signed manifest names. For
+//      firmware that is checked before Update.end(), so a mismatch leaves the
+//      boot partition where it was.
+//
+// The channel file is not signed. It is only a pointer, and all it can do is
+// name a manifest on the update host; what that manifest may install is
+// decided by its signature, its product and, on the automatic path, its
+// version.
+// ─────────────────────────────────────────────────────────────────────
 
-  if (!Update.begin(contentLength)) {
-    logError("❌ Update.begin() failed");
-    http.end();
-    return false;
-  }
+static const char kOtaBase[] = OTA_SIGNED_BASE_URL "/";
+static const size_t kMaxChannelLen = 2048;
 
-  WiFiClient& stream = http.getStream();
-  size_t written = Update.writeStream(stream);
-  http.end();
+static bool otaUrlAllowed(const String& url) {
+  return url.startsWith(kOtaBase);
+}
 
-  if (written != (size_t)contentLength) {
-    logError("❌ Incomplete write: " + String(written) + "/" + String(contentLength));
-    Update.abort();
+static std::unique_ptr<WiFiClientSecure> makeOtaClient() {
+  std::unique_ptr<WiFiClientSecure> client(new WiFiClientSecure());
+  client->setCACert(OTA_ROOT_CAS);
+  return client;
+}
+
+// The two trusted keys as bytes, and proof that the primitive tells a good
+// signature from a bad one. Without both, nothing is installed.
+static bool otaTrustReady(uint8_t keys[2][otaverify::kKeyLen]) {
+  if (!otaverify::parseHex32(OTA_PUBKEY_ACTIVE_HEX, keys[0]) ||
+      !otaverify::parseHex32(OTA_PUBKEY_BACKUP_HEX, keys[1])) {
+    logError("❌ OTA: built-in public keys are malformed");
     return false;
   }
-  if (!Update.end()) {
-    logError("❌ Update.end() failed");
-    return false;
-  }
-  if (!Update.isFinished()) {
-    logError("❌ Update not finished");
+  if (!otaverify::sodiumSelfTest()) {
+    logError("❌ OTA: signature self-test failed, refusing to update");
     return false;
   }
   return true;
 }
 
-static bool performFilesystemUpdate(const String& fsUrl, int expectedSize, WiFiClient& client) {
+// GET a small text file from the update host. Redirects are not followed: a
+// redirect is the one way a request could end up on another host.
+static bool otaGetText(WiFiClientSecure& client, const String& url, const char* label,
+                       size_t maxLen, String& out) {
+  out = "";
+  if (!otaUrlAllowed(url)) {
+    logError(String("❌ OTA: ") + label + " URL is not on the update host: " + url);
+    return false;
+  }
   HTTPClient http;
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setTimeout(15000);
-#if SUPPORT_OTA_V2 && OTA2_NO_CACHE_HEADERS
-  http.addHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-  http.addHeader("Pragma", "no-cache");
-  http.addHeader("Expires", "0");
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  http.addHeader("Accept-Encoding", "identity");
+#if OTA2_NO_CACHE_HEADERS
+  http.addHeader("Cache-Control", "no-cache");
 #endif
-  if (!http.begin(client, fsUrl)) {
-    logError("❌ http.begin failed for filesystem update");
+  if (!http.begin(client, url)) {
+    logError(String("❌ OTA: could not start request for ") + label);
     return false;
   }
-  int code = http.GET();
+  const int code = http.GET();
   if (code != 200) {
-    logError("❌ Filesystem download failed: HTTP " + String(code));
+    // A negative code is a transport failure, which includes a certificate
+    // that does not chain to ota_roots.h.
+    logError(String("❌ OTA: ") + label + " HTTP " + String(code) + " " + url);
     http.end();
     return false;
+  }
+  const int size = http.getSize();
+  if (size > (int)maxLen) {
+    logError(String("❌ OTA: ") + label + " too large (" + String(size) + ")");
+    http.end();
+    return false;
+  }
+  out = http.getString();
+  http.end();
+  if (out.length() == 0 || out.length() > maxLen) {
+    logError(String("❌ OTA: ") + label + " empty or too large");
+    out = "";
+    return false;
+  }
+  return true;
+}
+
+static String otaChannelUrl(const String& productId, const String& channel) {
+  return String(kOtaBase) + productId + "/channels/" + channel + ".json";
+}
+
+static bool otaFetchChannel(JsonDocument& doc, WiFiClientSecure& client,
+                            const String& productId, const String& channel) {
+  String body;
+  if (!otaGetText(client, otaChannelUrl(productId, channel), "channel", kMaxChannelLen, body)) {
+    return false;
+  }
+  if (deserializeJson(doc, body)) {
+    logError("❌ OTA: channel file is not valid JSON");
+    return false;
+  }
+  return true;
+}
+
+// Download a manifest and its signature and hand back only what the signature
+// covers. `out` is untouched garbage unless this returns true.
+static bool otaFetchManifest(WiFiClientSecure& client, const String& url,
+                             const String& expectedProduct, otaverify::Kind kind,
+                             otaverify::Manifest& out) {
+  uint8_t keys[2][otaverify::kKeyLen];
+  if (!otaTrustReady(keys)) return false;
+
+  String body, sig;
+  if (!otaGetText(client, url, "manifest", otaverify::kMaxManifestLen, body)) return false;
+  if (!otaGetText(client, url + ".sig", "manifest signature", 128, sig)) return false;
+
+  const otaverify::Result r = otaverify::verifyManifest(
+      (const uint8_t*)body.c_str(), body.length(), sig.c_str(), keys, 2,
+      otaverify::sodiumVerify, expectedProduct.c_str(), kind, kOtaBase, out);
+  if (r != otaverify::Result::Ok) {
+    logError(String("❌ OTA: manifest refused: ") + otaverify::resultText(r) + " (" + url + ")");
+    return false;
+  }
+  return true;
+}
+
+enum class OtaWrite {
+  Ok,
+  Failed,       // nothing usable was written; the target is as it was
+  FailedDirty,  // filesystem only: the partition was overwritten with bytes
+                // that did not pass, and must not be mounted as it is
+};
+
+// Stream a binary into the Update partition, hashing as it goes. `command` is
+// U_FLASH or U_SPIFFS.
+//
+// Firmware is written to the inactive app slot, so any failure up to and
+// including the hash check leaves the running firmware in charge. There is
+// only one filesystem partition: it is overwritten in place, so a failure
+// after the first block has landed is FailedDirty.
+static OtaWrite otaWriteVerified(WiFiClientSecure& client, const otaverify::Manifest& m,
+                                 int command) {
+  const bool isFs = (command == U_SPIFFS);
+  const OtaWrite failedAfterBegin = isFs ? OtaWrite::FailedDirty : OtaWrite::Failed;
+
+  HTTPClient http;
+  http.setTimeout(15000);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  if (!http.begin(client, String(m.url))) {
+    logError("❌ OTA: could not start download");
+    return OtaWrite::Failed;
+  }
+  const int code = http.GET();
+  if (code != 200) {
+    logError("❌ OTA: download HTTP " + String(code));
+    http.end();
+    return OtaWrite::Failed;
+  }
+  const int contentLength = http.getSize();
+  if (contentLength <= 0 || (uint32_t)contentLength != m.size) {
+    logError("❌ OTA: size " + String(contentLength) + " is not the signed " + String(m.size));
+    http.end();
+    return OtaWrite::Failed;
   }
 
-  int contentLength = http.getSize();
-  if (expectedSize > 0 && contentLength != expectedSize) {
-    logError("❌ Filesystem size mismatch: " + String(contentLength) + "/" + String(expectedSize));
+  static const size_t kChunk = 4096;
+  std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[kChunk]);
+  if (!buf) {
+    logError("❌ OTA: out of memory for the download buffer");
     http.end();
-    return false;
-  }
-  if (contentLength <= 0) {
-    logError("❌ Invalid filesystem size");
-    http.end();
-    return false;
+    return OtaWrite::Failed;
   }
 
-  if (!Update.begin(contentLength, U_SPIFFS)) {
-    logError("❌ Update.begin(U_SPIFFS) failed");
+  if (!Update.begin(m.size, command)) {
+    logError("❌ OTA: Update.begin() failed");
     http.end();
-    return false;
+    return OtaWrite::Failed;
   }
+
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts_ret(&sha, 0);
 
   WiFiClient& stream = http.getStream();
-  size_t written = Update.writeStream(stream);
+  size_t done = 0;
+  uint32_t lastData = millis();
+  bool writeOk = true;
+  while (done < m.size) {
+    const size_t want = std::min(kChunk, (size_t)(m.size - done));
+    const size_t got = stream.readBytes(buf.get(), want);
+    if (got == 0) {
+      if (!stream.connected() || millis() - lastData > 20000UL) break;
+      delay(1);
+      continue;
+    }
+    lastData = millis();
+    mbedtls_sha256_update_ret(&sha, buf.get(), got);
+    if (Update.write(buf.get(), got) != got) {
+      writeOk = false;
+      break;
+    }
+    done += got;
+  }
   http.end();
 
-  if (written != (size_t)contentLength) {
-    logError("❌ Filesystem write incomplete: " + String(written) + "/" + String(contentLength));
+  uint8_t digest[otaverify::kDigestLen];
+  mbedtls_sha256_finish_ret(&sha, digest);
+  mbedtls_sha256_free(&sha);
+
+  if (!writeOk || done != m.size) {
+    logError("❌ OTA: incomplete write " + String(done) + "/" + String(m.size));
     Update.abort();
-    return false;
+    return failedAfterBegin;
   }
-  if (!Update.end(true)) {
-    logError("❌ Filesystem Update.end() failed");
-    return false;
+  if (!otaverify::digestEquals(digest, m.sha256)) {
+    logError("❌ OTA: SHA-256 of the download does not match the signed manifest");
+    Update.abort();
+    return failedAfterBegin;
   }
-  return Update.isFinished();
+  // Only a binary that passed gets this far. For firmware, this is the call
+  // that switches the boot partition.
+  if (!Update.end() || !Update.isFinished()) {
+    logError("❌ OTA: Update.end() failed");
+    return failedAfterBegin;
+  }
+  return OtaWrite::Ok;
 }
+
+// Replace the filesystem with a verified image. The raw write goes underneath
+// any live mount, and writing through that stale mount afterwards (the version
+// marker, the log file sink) corrupted the fresh image and wedged littlefs on
+// a field clock (2026-08-25). So: silence the file sink, block remounts,
+// unmount, write, and mount the new image fresh before anything touches it.
+//
+// An image that was written but did not pass is erased by formatting: an empty
+// filesystem costs the web UI until the next successful check, an unverified
+// one would be served to every browser that opens the clock.
+static bool otaInstallFilesystem(WiFiClientSecure& client, const otaverify::Manifest& m) {
+  logPauseFileSink();
+  g_fsMountBlocked = true;
+  FS_IMPL.end();
+  const OtaWrite w = otaWriteVerified(client, m, U_SPIFFS);
+  if (w == OtaWrite::FailedDirty) {
+    logError("❌ OTA: filesystem image failed verification, erasing it");
+    FS_IMPL.format();
+  }
+  const bool mounted = FS_IMPL.begin(false);
+  g_fsMountBlocked = false;
+  logResumeFileSink();
+
+  if (w != OtaWrite::Ok) {
+    logError(String("❌ Filesystem update failed") + (mounted ? "" : " (remount failed too)"));
+    return false;
+  }
+  if (!mounted) {
+    // Marker stays unwritten on purpose: the next check retries the fs, and
+    // boot mounts format-on-fail as the last resort.
+    logError("❌ Filesystem written but remount failed");
+    return false;
+  }
+  writeFsImageVersion(String(m.version));
+  logInfo("✅ Filesystem updated");
+  return true;
+}
+#endif  // SUPPORT_OTA_V2
 
 #if SUPPORT_OTA_V2 == 0
 static JsonVariant selectChannelBlock(JsonDocument& doc, const String& requested, String& selected) {
@@ -779,11 +887,12 @@ static void checkForFirmwareUpdateLegacy() {
 // Per-device OTA loop: depends on displaySettings (channel selection) and
 // grid_layout (debug log only). Excluded from the bootstrap build because
 // bootstrap doesn't link those singletons.
+#if SUPPORT_OTA_V2
 static void checkForFirmwareUpdateV2() {
   logInfo("🔍 Checking for new firmware...");
   ledEventPulse(LedEvent::FirmwareCheck);
 
-  std::unique_ptr<WiFiClient> client(new WiFiClient());
+  std::unique_ptr<WiFiClientSecure> client = makeOtaClient();
 
   String requestedChannel = normalizeChannel(displaySettings.getUpdateChannel());
 
@@ -791,19 +900,17 @@ static void checkForFirmwareUpdateV2() {
   logDebug(String("OTA grid: ") + (info ? info->key : "unknown"));
 
   JsonDocument channelDoc;
-  if (!fetchOta2Channel(channelDoc, *client, PRODUCT_ID, requestedChannel)) return;
+  if (!otaFetchChannel(channelDoc, *client, PRODUCT_ID, requestedChannel)) return;
 
   JsonVariant target = channelDoc["target"];
   if (target.isNull()) {
     logInfo("✅ No firmware update available.");
     ledEventStop(LedEvent::FirmwareAvailable);
-#if SUPPORT_OTA_V2 == 0
-    syncFilesFromManifest();
-#endif
     return;
   }
 
-  const String remoteVersion = target["version"] | "";
+  // Unsigned hints. They decide which manifests get fetched, nothing more.
+  const String hintedVersion = target["version"] | "";
   const String manifestUrl = target["manifest_url"] | "";
   const String fsManifestUrl = target["fs_manifest_url"] | "";
   if (manifestUrl.isEmpty()) {
@@ -811,96 +918,58 @@ static void checkForFirmwareUpdateV2() {
     return;
   }
 
+  // Filesystem first, as before: new firmware should not come up on an old UI.
   bool fsUpdated = false;
   if (!fsManifestUrl.isEmpty()) {
-    JsonDocument fsDoc;
-    if (fetchOta2Artifact(fsDoc, *client, fsManifestUrl)) {
-      const String fsType = fsDoc["fs"] | "";
-      const String fsVersion = fsDoc["version"] | "";
-      const int fsSize = fsDoc["filesize"] | 0;
-      const String fsUrl = fsDoc["url"] | "";
-
-      if (fsType != "littlefs") {
-        logWarn("⚠️ FS manifest fs type not supported: " + fsType);
-      } else if (fsUrl.isEmpty()) {
-        logError("❌ FS manifest URL missing");
+    otaverify::Manifest fs;
+    if (otaFetchManifest(*client, fsManifestUrl, PRODUCT_ID, otaverify::Kind::Filesystem, fs)) {
+      const String currentFsVersion = readFsImageVersion();
+      if (currentFsVersion == fs.version) {
+        logInfo("✅ Filesystem already latest (" + currentFsVersion + ")");
+      } else if (currentFsVersion.length() &&
+                 otaverify::versionIsNewer(currentFsVersion.c_str(), fs.version)) {
+        // A validly signed but older image. Never taken automatically, or a
+        // replayed old manifest would walk the UI backwards.
+        logWarn(String("⚠️ Filesystem on offer (") + fs.version + ") is older than installed (" +
+                currentFsVersion + "), skipping");
       } else {
-        const String currentFsVersion = readFsImageVersion();
-        if (!fsVersion.isEmpty() && fsVersion == currentFsVersion) {
-          logInfo("✅ Filesystem already latest (" + fsVersion + ")");
-        } else {
-          logInfo("⬇️ Updating filesystem (" + fsVersion + ")...");
-          // The raw U_SPIFFS write replaces the littlefs partition underneath
-          // any live mount. Writing through that stale mount afterwards (the
-          // version marker, the log file sink) corrupted the fresh image and
-          // wedged littlefs on a field clock (2026-08-25). Quiesce first:
-          // silence the file sink, block remounts, unmount; then mount the
-          // new image fresh before anything touches it again.
-          logPauseFileSink();
-          g_fsMountBlocked = true;
-          FS_IMPL.end();
-          const bool fsWritten = performFilesystemUpdate(fsUrl, fsSize, *client);
-          const bool fsMounted = FS_IMPL.begin(false);
-          g_fsMountBlocked = false;
-          logResumeFileSink();
-          if (fsWritten) {
-            fsUpdated = true;
-            if (fsMounted) {
-              if (fsVersion.length()) {
-                writeFsImageVersion(fsVersion);
-              }
-              logInfo("✅ Filesystem updated");
-            } else {
-              // Marker stays unwritten on purpose: the next check retries the
-              // fs, and boot mounts format-on-fail as the last resort.
-              logError("❌ Filesystem written but remount failed");
-            }
-          } else {
-            logError(String("❌ Filesystem update failed") + (fsMounted ? "" : " (remount failed too)"));
-          }
-        }
+        logInfo(String("⬇️ Updating filesystem (") + fs.version + ")...");
+        fsUpdated = otaInstallFilesystem(*client, fs);
       }
     }
   }
 
-  logInfo("ℹ️ Remote version: " + remoteVersion);
-  if (!isVersionNewer(remoteVersion, FIRMWARE_VERSION)) {
+  logInfo("ℹ️ Remote version: " + hintedVersion);
+  if (!otaverify::versionIsNewer(hintedVersion.c_str(), FIRMWARE_VERSION)) {
     logInfo("✅ Firmware already latest (" + String(FIRMWARE_VERSION) + ")");
     ledEventStop(LedEvent::FirmwareAvailable);
     if (fsUpdated) {
       logInfo("🔁 Restarting to apply filesystem update...");
       delay(500);
       safeRestart();
-    } else {
-#if SUPPORT_OTA_V2 == 0
-      syncFilesFromManifest();
-#endif
     }
     return;
   }
 
   ledEventStart(LedEvent::FirmwareAvailable);
 
-  JsonDocument artifactDoc;
-  if (!fetchOta2Artifact(artifactDoc, *client, manifestUrl)) {
+  otaverify::Manifest fw;
+  if (!otaFetchManifest(*client, manifestUrl, PRODUCT_ID, otaverify::Kind::Firmware, fw)) {
+    ledEventStop(LedEvent::FirmwareAvailable);
+    return;
+  }
+  // The decision that counts is taken on the signed version, not the hint.
+  if (!otaverify::versionIsNewer(fw.version, FIRMWARE_VERSION)) {
+    logWarn(String("⚠️ Signed manifest is for ") + fw.version + ", not newer than " +
+            FIRMWARE_VERSION + "; not installing");
     ledEventStop(LedEvent::FirmwareAvailable);
     return;
   }
 
-  const String fwUrl = artifactDoc["url"] | "";
-  const String sha256 = artifactDoc["sha256"] | "";
-  if (fwUrl.isEmpty()) {
-    logError("❌ Firmware URL missing from artifact manifest");
-    return;
-  }
-  if (sha256.length()) {
-    logDebug("ℹ️ OTA SHA256: " + sha256);
-  }
-
-  logInfo("⬇️ Starting firmware update...");
+  logInfo(String("⬇️ Starting firmware update to ") + fw.version + "...");
   ledEventStop(LedEvent::FirmwareAvailable);
   ledEventStart(LedEvent::FirmwareDownloading);
-  if (!performHttpOta(fwUrl, *client)) {
+  if (otaWriteVerified(*client, fw, U_FLASH) != OtaWrite::Ok) {
     ledEventStop(LedEvent::FirmwareDownloading);
     return;
   }
@@ -911,6 +980,7 @@ static void checkForFirmwareUpdateV2() {
   delay(500);
   safeRestart();
 }
+#endif  // SUPPORT_OTA_V2
 
 #endif  // !WORDCLOCK_BOOTSTRAP — close gate around checkForFirmwareUpdateV2
 
@@ -939,20 +1009,19 @@ void checkForFirmwareUpdate() {
 bool installProductFirmware(const String& productId, const String& channel) {
   logInfo(String("🔧 Bootstrap provisioning ") + productId + " (" + channel + ")");
 
-  // Update is a global singleton — registering once here means the same
-  // callback fires for both the fs and firmware writeStream() loops, with
-  // `total` automatically tracking whichever Update.begin(contentLength)
-  // call is currently in flight.
+  // Update is a global singleton: registering once here means the same
+  // callback fires for both the fs and firmware writes, with `total` tracking
+  // whichever Update.begin() is currently in flight.
   Update.onProgress([](size_t done, size_t total) {
     BOOT_EMIT_PROGRESS(done, total);
   });
 
   BOOT_EMIT_PHASE("fetching-channels", "Fetching manifest…");
 
-  std::unique_ptr<WiFiClient> client(new WiFiClient());
+  std::unique_ptr<WiFiClientSecure> client = makeOtaClient();
 
   JsonDocument channelDoc;
-  if (!fetchOta2Channel(channelDoc, *client, productId, channel)) {
+  if (!otaFetchChannel(channelDoc, *client, productId, channel)) {
     logError("❌ Bootstrap: failed to fetch channel manifest");
     return false;
   }
@@ -970,73 +1039,54 @@ bool installProductFirmware(const String& productId, const String& channel) {
     return false;
   }
 
+  // Both manifests are verified before anything is written. This path installs
+  // whatever version the channel names, older ones included (it is how a bad
+  // release is rolled back), but only for the product that was asked for and
+  // only if signed.
+  otaverify::Manifest fw;
+  if (!otaFetchManifest(*client, manifestUrl, productId, otaverify::Kind::Firmware, fw)) {
+    logError("❌ Bootstrap: firmware manifest refused");
+    return false;
+  }
+  otaverify::Manifest fs;
+  const bool hasFs = !fsManifestUrl.isEmpty();
+  if (hasFs &&
+      !otaFetchManifest(*client, fsManifestUrl, productId, otaverify::Kind::Filesystem, fs)) {
+    logError("❌ Bootstrap: fs manifest refused");
+    return false;
+  }
+
   // Filesystem first. If firmware succeeds but fs fails, the new product
-  // firmware would boot without its UI — a worse failure mode than the
+  // firmware would boot without its UI, a worse failure mode than the
   // reverse (bootstrap survives if fs OTA fails before firmware OTA starts).
-  if (!fsManifestUrl.isEmpty()) {
-    JsonDocument fsDoc;
-    if (!fetchOta2Artifact(fsDoc, *client, fsManifestUrl)) {
-      logError("❌ Bootstrap: failed to fetch fs manifest");
-      return false;
-    }
-    const String fsType = fsDoc["fs"] | "";
-    const int fsSize = fsDoc["filesize"] | 0;
-    const String fsUrl = fsDoc["url"] | "";
-    const String fsVersion = fsDoc["version"] | "";
-    if (fsType != "littlefs") {
-      logError(String("❌ Bootstrap: unsupported fs type: ") + fsType);
-      return false;
-    }
-    if (fsUrl.isEmpty()) {
-      logError("❌ Bootstrap: fs URL missing");
-      return false;
-    }
+  if (hasFs) {
     {
-      // Build a phase message that includes the file name and exact byte
-      // count so the operator can tell at a glance which of the two
-      // downloads is currently running.
-      String fsMsg = String("Downloading littlefs.bin · ") + String(fsSize) + " bytes";
+      String fsMsg = String("Downloading littlefs.bin · ") + String(fs.size) + " bytes";
       BOOT_EMIT_PHASE("downloading-fs", fsMsg.c_str());
     }
-    BOOT_EMIT_PROGRESS(0, (size_t)fsSize);
-    logInfo(String("⬇️ Bootstrap: downloading fs (") + fsVersion + ", " + String(fsSize) + " bytes)…");
-    if (!performFilesystemUpdate(fsUrl, fsSize, *client)) {
+    BOOT_EMIT_PROGRESS(0, (size_t)fs.size);
+    logInfo(String("⬇️ Bootstrap: downloading fs (") + fs.version + ", " + String(fs.size) + " bytes)…");
+    if (!otaInstallFilesystem(*client, fs)) {
       logError("❌ Bootstrap: fs update failed");
       return false;
     }
-    // Update.onProgress doesn't reliably fire for the final chunk
-    // (writeStream returns before the last _progress_callback). Force a
-    // 100% emit so the UI's progress bar visibly fills before we move on
-    // to the firmware phase.
-    BOOT_EMIT_PROGRESS((size_t)fsSize, (size_t)fsSize);
-    if (fsVersion.length()) writeFsImageVersion(fsVersion);
+    // The progress callback does not reliably fire for the final chunk; force
+    // a 100% emit so the bar visibly fills before the firmware phase.
+    BOOT_EMIT_PROGRESS((size_t)fs.size, (size_t)fs.size);
     logInfo("✅ Bootstrap: fs updated");
   }
 
-  // Firmware
-  JsonDocument artifactDoc;
-  if (!fetchOta2Artifact(artifactDoc, *client, manifestUrl)) {
-    logError("❌ Bootstrap: failed to fetch firmware manifest");
-    return false;
-  }
-  const String fwUrl = artifactDoc["url"] | "";
-  const int fwSize = artifactDoc["filesize"] | 0;
-  if (fwUrl.isEmpty()) {
-    logError("❌ Bootstrap: firmware URL missing");
-    return false;
-  }
   {
-    String fwMsg = String("Downloading firmware.bin · ") + String(fwSize) + " bytes";
+    String fwMsg = String("Downloading firmware.bin · ") + String(fw.size) + " bytes";
     BOOT_EMIT_PHASE("downloading-firmware", fwMsg.c_str());
   }
-  BOOT_EMIT_PROGRESS(0, (size_t)fwSize);
-  logInfo(String("⬇️ Bootstrap: downloading firmware from ") + fwUrl);
-  if (!performHttpOta(fwUrl, *client)) {
+  BOOT_EMIT_PROGRESS(0, (size_t)fw.size);
+  logInfo(String("⬇️ Bootstrap: downloading firmware ") + fw.version);
+  if (otaWriteVerified(*client, fw, U_FLASH) != OtaWrite::Ok) {
     logError("❌ Bootstrap: firmware update failed");
     return false;
   }
-  // Final-chunk progress emit — see the matching note for fs above.
-  BOOT_EMIT_PROGRESS((size_t)fwSize, (size_t)fwSize);
+  BOOT_EMIT_PROGRESS((size_t)fw.size, (size_t)fw.size);
 
   BOOT_EMIT_PHASE("applying", "Applying & rebooting…");
   logInfo("✅ Bootstrap: firmware applied; rebooting into product…");
@@ -1047,12 +1097,13 @@ bool installProductFirmware(const String& productId, const String& channel) {
 
 bool listAvailableChannels(const String& productId, std::vector<ChannelTarget>& out) {
   out.clear();
-  std::unique_ptr<WiFiClient> client(new WiFiClient());
+  std::unique_ptr<WiFiClientSecure> client = makeOtaClient();
   static const char* kCandidates[] = { "stable", "early", "develop" };
   for (const char* ch : kCandidates) {
     JsonDocument doc;
-    if (!fetchOta2Channel(doc, *client, productId, String(ch))) continue;
-    // Channel exists if the JSON has a non-null "target".
+    if (!otaFetchChannel(doc, *client, productId, String(ch))) continue;
+    // Channel exists if the JSON has a non-null "target". The version shown
+    // here is the unsigned hint; installing goes through the signed manifest.
     JsonVariant target = doc["target"];
     if (!target.isNull()) {
       ChannelTarget entry;
@@ -1075,10 +1126,10 @@ bool checkForBootstrapSelfUpdate(bool& outUpToDate, String& outRemoteVersion) {
   outRemoteVersion = "";
   logInfo("🔍 Bootstrap: checking for self-update…");
 
-  std::unique_ptr<WiFiClient> client(new WiFiClient());
+  std::unique_ptr<WiFiClientSecure> client = makeOtaClient();
 
   JsonDocument channelDoc;
-  if (!fetchOta2Channel(channelDoc, *client, "nextgen-bootstrap", "stable")) {
+  if (!otaFetchChannel(channelDoc, *client, "nextgen-bootstrap", "stable")) {
     logError("❌ Bootstrap self-update: channel manifest fetch failed");
     return false;
   }
@@ -1096,7 +1147,7 @@ bool checkForBootstrapSelfUpdate(bool& outUpToDate, String& outRemoteVersion) {
     logError("❌ Bootstrap self-update: remote version missing from manifest");
     return false;
   }
-  if (!isVersionNewer(outRemoteVersion, FIRMWARE_VERSION)) {
+  if (!otaverify::versionIsNewer(outRemoteVersion.c_str(), FIRMWARE_VERSION)) {
     logInfo(String("✅ Bootstrap already latest (") + FIRMWARE_VERSION + ")");
     outUpToDate = true;
     return false;
