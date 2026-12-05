@@ -14,7 +14,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STAGE="$REPO/dist/ota-signed-stage"
+STAGE="${OTA_SIGNED_STAGE:-$REPO/dist/ota-signed-stage}"
 TARGET="${OTA_SIGNED_TARGET:-vps-ota:/srv/ota-signed/}"
 
 PUSH=false

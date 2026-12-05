@@ -195,8 +195,12 @@ echo
 run_pass "pass 1/2  binaries (everything except *.json, *.sig)" --exclude='*.json' --exclude='*.sig'
 BIN_COUNT=$PASS_COUNT
 
+# --checksum here: a channel file republished within the same second with a
+# version string of the same length has the same size and mtime, and rsync's
+# quick check would leave the old pointer on the host. These files are a few
+# hundred bytes, so comparing content costs nothing.
 run_pass "pass 2/2  manifests, signatures and channels" \
-  --include='*/' --include='*.json' --include='*.sig' --exclude='*'
+  --checksum --include='*/' --include='*.json' --include='*.sig' --exclude='*'
 JSON_COUNT=$PASS_COUNT
 
 echo "=== Summary ==="
