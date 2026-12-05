@@ -159,6 +159,13 @@ bool versionIsNewer(const char* remote, const char* current) {
   return r.number > c.number;
 }
 
+bool shouldInstall(const char* offered, const char* current, bool channelSwitch) {
+  if (!channelSwitch) return versionIsNewer(offered, current);
+  ParsedVersion v;
+  if (!offered || !current || !parseVersion(offered, v)) return false;
+  return strcmp(offered, current) != 0;
+}
+
 Result verifyManifest(const uint8_t* body, size_t len, const char* sigText,
                       const uint8_t (*keys)[kKeyLen], size_t keyCount, VerifyFn verify,
                       const char* expectedProduct, Kind kind, const char* urlPrefix,

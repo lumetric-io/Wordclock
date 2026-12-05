@@ -299,6 +299,26 @@ TEST(OtaVersion, HandlesTheOlderTagShapes) {
   EXPECT_TRUE(versionIsNewer("mini-26.3.1", "mini-26.2.9"));
 }
 
+TEST(OtaInstallDecision, AutomaticCheckOnlyMovesForward) {
+  EXPECT_TRUE(shouldInstall("nextgen-50x50-26.12.10", "nextgen-50x50-26.12.09", false));
+  EXPECT_FALSE(shouldInstall("nextgen-50x50-26.08.27", "nextgen-50x50-26.09.01-rc.4", false));
+  EXPECT_FALSE(shouldInstall("nextgen-50x50-26.12.10", "nextgen-50x50-26.12.10", false));
+}
+
+// Develop or early back to stable: stable is older, and has to be installed.
+TEST(OtaInstallDecision, ChannelSwitchMayGoBackInVersion) {
+  EXPECT_TRUE(shouldInstall("nextgen-50x50-26.08.27", "nextgen-50x50-26.09.01-rc.4", true));
+  EXPECT_TRUE(shouldInstall("nextgen-50x50-26.08.27", "nextgen-50x50-26.08.20-dev.7", true));
+  EXPECT_TRUE(shouldInstall("nextgen-50x50-26.12.10", "nextgen-50x50-26.12.09", true));
+}
+
+TEST(OtaInstallDecision, ChannelSwitchDoesNotReinstallTheSameOrInstallGarbage) {
+  EXPECT_FALSE(shouldInstall("nextgen-50x50-26.12.10", "nextgen-50x50-26.12.10", true));
+  EXPECT_FALSE(shouldInstall("latest", "nextgen-50x50-26.12.10", true));
+  EXPECT_FALSE(shouldInstall("", "nextgen-50x50-26.12.10", true));
+  EXPECT_FALSE(shouldInstall(nullptr, "nextgen-50x50-26.12.10", true));
+}
+
 TEST(OtaDigest, ComparesAllBytes) {
   uint8_t a[32], b[32];
   ASSERT_TRUE(parseHex32(HASH, a));

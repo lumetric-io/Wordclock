@@ -902,10 +902,17 @@ static void checkForFirmwareUpdateV2() {
   JsonDocument channelDoc;
   if (!otaFetchChannel(channelDoc, *client, PRODUCT_ID, requestedChannel)) return;
 
+  // A deliberate channel change that has not been acted on yet. It lifts the
+  // only-forward rule for this check, see DisplaySettings::channelSwitchPending.
+  const bool channelSwitch = displaySettings.channelSwitchPending();
+  if (channelSwitch) logInfo("🔀 Channel was changed: installing what " + requestedChannel + " ships");
+
   JsonVariant target = channelDoc["target"];
   if (target.isNull()) {
     logInfo("✅ No firmware update available.");
     ledEventStop(LedEvent::FirmwareAvailable);
+    displaySettings.clearChannelSwitch();
+    displaySettings.flush();
     return;
   }
 
@@ -926,7 +933,7 @@ static void checkForFirmwareUpdateV2() {
       const String currentFsVersion = readFsImageVersion();
       if (currentFsVersion == fs.version) {
         logInfo("✅ Filesystem already latest (" + currentFsVersion + ")");
-      } else if (currentFsVersion.length() &&
+      } else if (!channelSwitch && currentFsVersion.length() &&
                  otaverify::versionIsNewer(currentFsVersion.c_str(), fs.version)) {
         // A validly signed but older image. Never taken automatically, or a
         // replayed old manifest would walk the UI backwards.
@@ -940,7 +947,10 @@ static void checkForFirmwareUpdateV2() {
   }
 
   logInfo("ℹ️ Remote version: " + hintedVersion);
-  if (!otaverify::versionIsNewer(hintedVersion.c_str(), FIRMWARE_VERSION)) {
+  // On an ordinary check the hint saves two downloads when there is nothing
+  // new. After a channel switch the signed manifest is always fetched, so the
+  // switch is settled on signed data.
+  if (!channelSwitch && !otaverify::versionIsNewer(hintedVersion.c_str(), FIRMWARE_VERSION)) {
     logInfo("✅ Firmware already latest (" + String(FIRMWARE_VERSION) + ")");
     ledEventStop(LedEvent::FirmwareAvailable);
     if (fsUpdated) {
@@ -955,14 +965,22 @@ static void checkForFirmwareUpdateV2() {
 
   otaverify::Manifest fw;
   if (!otaFetchManifest(*client, manifestUrl, PRODUCT_ID, otaverify::Kind::Firmware, fw)) {
+    // The switch stays pending: the next check tries again.
     ledEventStop(LedEvent::FirmwareAvailable);
     return;
   }
   // The decision that counts is taken on the signed version, not the hint.
-  if (!otaverify::versionIsNewer(fw.version, FIRMWARE_VERSION)) {
-    logWarn(String("⚠️ Signed manifest is for ") + fw.version + ", not newer than " +
-            FIRMWARE_VERSION + "; not installing");
+  if (!otaverify::shouldInstall(fw.version, FIRMWARE_VERSION, channelSwitch)) {
+    logInfo(String("✅ Not installing ") + fw.version + " over " + FIRMWARE_VERSION +
+            (channelSwitch ? " (same version)" : " (not newer)"));
     ledEventStop(LedEvent::FirmwareAvailable);
+    displaySettings.clearChannelSwitch();
+    displaySettings.flush();
+    if (fsUpdated) {
+      logInfo("🔁 Restarting to apply filesystem update...");
+      delay(500);
+      safeRestart();
+    }
     return;
   }
 
@@ -973,6 +991,11 @@ static void checkForFirmwareUpdateV2() {
     ledEventStop(LedEvent::FirmwareDownloading);
     return;
   }
+
+  // Settled. Without this the clock would come up on the new firmware still
+  // allowed to move backwards.
+  displaySettings.clearChannelSwitch();
+  displaySettings.flush();
 
   logInfo("✅ Firmware updated, rebooting...");
   ledEventStop(LedEvent::FirmwareDownloading);

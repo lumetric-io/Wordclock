@@ -63,6 +63,12 @@ Result verifyManifest(const uint8_t* body, size_t len, const char* sigText,
 // parse: the automatic path then installs nothing.
 bool versionIsNewer(const char* remote, const char* current);
 
+// The one place that decides whether an offered version gets installed by the
+// update check. Normally only a strictly newer one. After a deliberate channel
+// switch (`channelSwitch`), anything that parses and differs from what is
+// running, so that going back to stable can mean going back in version.
+bool shouldInstall(const char* offered, const char* current, bool channelSwitch);
+
 bool digestEquals(const uint8_t a[kDigestLen], const uint8_t b[kDigestLen]);
 
 // 64 hex characters to 32 bytes; false on anything else.
