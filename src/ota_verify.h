@@ -55,11 +55,19 @@ Result verifyManifest(const uint8_t* body, size_t len, const char* sigText,
                       const char* expectedProduct, Kind kind, const char* urlPrefix,
                       Manifest& out);
 
-// Strictly newer, by the dated core of the version (YY.MM.DD, taken from the
-// end so a product prefix like "nextgen-50x50-" does not matter) and then the
-// release candidate number; a release outranks its own candidates. A version
-// that does not parse is never newer.
+// Strictly newer. Compared on the dated core of the version (YY.MM.DD, taken
+// from the end so a product prefix like "nextgen-50x50-" does not matter), then
+// on the pre-release tag: a release outranks its own pre-releases, tags order
+// alphabetically (dev < early < rc) and then by number. A version that does not
+// parse is never newer, and nothing is newer than a version that does not
+// parse: the automatic path then installs nothing.
 bool versionIsNewer(const char* remote, const char* current);
+
+// The one place that decides whether an offered version gets installed by the
+// update check. Normally only a strictly newer one. After a deliberate channel
+// switch (`channelSwitch`), anything that parses and differs from what is
+// running, so that going back to stable can mean going back in version.
+bool shouldInstall(const char* offered, const char* current, bool channelSwitch);
 
 bool digestEquals(const uint8_t a[kDigestLen], const uint8_t b[kDigestLen]);
 

@@ -49,6 +49,7 @@ public:
     String ch = hasStoredUpdateChannel_
                   ? prefs_.getString("upd_ch", buildChannel)
                   : buildChannel;
+    channelSwitchPending_ = prefs_.getBool("upd_sw", false);
     prefs_.end();
     ch.toLowerCase();
     if (ch != "stable" && ch != "early" && ch != "develop") ch = "stable";
@@ -78,6 +79,19 @@ public:
   bool getAutoUpdate() const { return autoUpdate_; }
   String getUpdateChannel() const { return updateChannel_; }
   bool hasStoredChannel() const { return hasStoredUpdateChannel_; }
+
+  // Set when the channel was changed on purpose (admin page or fleet command)
+  // and not yet acted on. The automatic update check only ever moves a clock
+  // forward; this is the one exception, so that switching from develop or
+  // early back to stable really lands on what stable ships, older or not. The
+  // update check clears it once it has decided on a signed manifest. Stored,
+  // because the check may run after a reboot.
+  bool channelSwitchPending() const { return channelSwitchPending_; }
+  void clearChannelSwitch() {
+    if (!channelSwitchPending_) return;
+    channelSwitchPending_ = false;
+    markDirty();
+  }
 
   void setHetIsDurationSec(uint16_t s) {
     if (s > 360) s = 360;
@@ -120,6 +134,7 @@ public:
     if (ch != "stable" && ch != "early" && ch != "develop") ch = "stable"; // default/fallback
     if (ch == updateChannel_) return;
     updateChannel_ = ch;
+    channelSwitchPending_ = true;
     markDirty();
     logInfo(String("🔀 Update channel set to ") + updateChannel_);
     if (updateChannel_ == "develop" && autoUpdate_) {
@@ -149,6 +164,7 @@ public:
     prefs_.putUChar("anim_mode", static_cast<uint8_t>(animationMode_));
     prefs_.putBool("auto_upd", autoUpdate_);
     prefs_.putString("upd_ch", updateChannel_);
+    prefs_.putBool("upd_sw", channelSwitchPending_);
     prefs_.end();
 
     dirty_ = false;
@@ -200,6 +216,7 @@ private:
   bool autoUpdate_ = true;    // default ON to keep current behavior
   String updateChannel_ = "stable";
   bool hasStoredUpdateChannel_ = false;
+  bool channelSwitchPending_ = false;
   bool initialized_ = false;
   bool dirty_ = false;
   unsigned long lastFlush_ = 0;

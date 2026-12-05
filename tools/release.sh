@@ -1551,6 +1551,26 @@ create_github_release() {
     echo ""
 }
 
+# Every release goes to both update hosts, signed host first:
+#   https://ota.chronolett.com  signed; what firmware with signed updates polls
+#   http://ota2.chronolett.com  unsigned; what older firmware polls, and the
+#                               one step by which such a clock reaches the
+#                               first firmware that checks signatures
+# The signed host is published and (with --push-ota) pushed here, before the
+# ota2 tree is synced further down. A clock that takes the new firmware from
+# ota2 then finds its own version already waiting on the signed host. If the
+# signed publish fails the release stops, so ota2 never hands out firmware
+# that points at a host with nothing on it.
+publish_both_hosts() {
+    local signed_args=()
+    if [[ "$PUSH_OTA" == true ]]; then signed_args+=(--push); fi
+    if ! "$PROJECT_ROOT/tools/publish-signed.sh" "${signed_args[@]}" "$@"; then
+        print_error "Publishing to the signed host failed; not publishing to ota2 either."
+        return 1
+    fi
+    "$PROJECT_ROOT/tools/publish-ota.sh" "$@"
+}
+
 publish_ota2_manifests() {
     print_header "Publish OTA2 Manifests"
 
@@ -1578,9 +1598,9 @@ publish_ota2_manifests() {
             fi
             print_info "Publishing OTA2 for $p (fw=$fw_version, fs=$fs_version)..."
             if [[ "$UI_ONLY" == true ]]; then
-                "$PROJECT_ROOT/tools/publish-ota.sh" --product "$p" --channel "$CHANNEL" --fs-version "$fs_version" --fs-only --yes
+                publish_both_hosts --product "$p" --channel "$CHANNEL" --fs-version "$fs_version" --fs-only --yes
             else
-                "$PROJECT_ROOT/tools/publish-ota.sh" --product "$p" --channel "$CHANNEL" --fw-version "$fw_version" --fs-version "$fs_version" --yes
+                publish_both_hosts --product "$p" --channel "$CHANNEL" --fw-version "$fw_version" --fs-version "$fs_version" --yes
             fi
         done
         print_success "OTA2 manifests published for all ${#BUILD_ALL_PRODUCTS[@]} products"
@@ -1613,14 +1633,14 @@ publish_ota2_manifests() {
         fi
 
         if [[ "$UI_ONLY" == true ]]; then
-            "$PROJECT_ROOT/tools/publish-ota.sh" \
+            publish_both_hosts \
               --product "$PRODUCT" \
               --channel "$CHANNEL" \
               --fs-version "$fs_version" \
               --fs-only \
               --yes
         else
-            "$PROJECT_ROOT/tools/publish-ota.sh" \
+            publish_both_hosts \
               --product "$PRODUCT" \
               --channel "$CHANNEL" \
               --fw-version "$fw_version" \
