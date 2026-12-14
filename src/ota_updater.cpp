@@ -58,6 +58,7 @@ void syncUiFilesFromConfiguredVersion() {}
 #include <mbedtls/sha256.h>
 #include "ota_pubkeys.h"
 #include "ota_roots.h"
+#include "fs_update_guard.h"
 #include "ota_verify.h"
 #include "ota_verify_sodium.h"
 #endif
@@ -550,11 +551,17 @@ static OtaWrite otaWriteVerified(WiFiClientSecure& client, const otaverify::Mani
 // An image that was written but did not pass is erased by formatting: an empty
 // filesystem costs the web UI until the next successful check, an unverified
 // one would be served to every browser that opens the clock.
-static bool otaInstallFilesystem(WiFiClientSecure& client, const otaverify::Manifest& m) {
+//
+// `touched`, when given, says whether the partition was written to at all. A
+// download that never started leaves it false; the retry guard needs to tell
+// the two apart.
+static bool otaInstallFilesystem(WiFiClientSecure& client, const otaverify::Manifest& m,
+                                 bool* touched = nullptr) {
   logPauseFileSink();
   g_fsMountBlocked = true;
   FS_IMPL.end();
   const OtaWrite w = otaWriteVerified(client, m, U_SPIFFS);
+  if (touched) *touched = (w != OtaWrite::Failed);
   if (w == OtaWrite::FailedDirty) {
     logError("❌ OTA: filesystem image failed verification, erasing it");
     FS_IMPL.format();
@@ -933,15 +940,27 @@ static void checkForFirmwareUpdateV2() {
       const String currentFsVersion = readFsImageVersion();
       if (currentFsVersion == fs.version) {
         logInfo("✅ Filesystem already latest (" + currentFsVersion + ")");
+        FsUpdateGuard::confirm();
       } else if (!channelSwitch && currentFsVersion.length() &&
                  otaverify::versionIsNewer(currentFsVersion.c_str(), fs.version)) {
         // A validly signed but older image. Never taken automatically, or a
         // replayed old manifest would walk the UI backwards.
         logWarn(String("⚠️ Filesystem on offer (") + fs.version + ") is older than installed (" +
                 currentFsVersion + "), skipping");
+      } else if (!FsUpdateGuard::mayAttempt(fs.version)) {
+        // Installed this version kMaxAttempts times and it still does not
+        // read back. Another rewrite would only wear the flash, and on older
+        // firmware it was a reboot loop. See fs_update_guard.h.
+        logError(String("❌ Filesystem ") + fs.version + " was installed " +
+                 String(FsUpdateGuard::attempts(fs.version)) +
+                 " times and still does not read back. Not trying again until a new "
+                 "version is published or an update is requested by hand.");
       } else {
         logInfo(String("⬇️ Updating filesystem (") + fs.version + ")...");
-        fsUpdated = otaInstallFilesystem(*client, fs);
+        FsUpdateGuard::recordAttempt(fs.version);
+        bool touched = true;
+        fsUpdated = otaInstallFilesystem(*client, fs, &touched);
+        if (!touched) FsUpdateGuard::forgetAttempt(fs.version);
       }
     }
   }
