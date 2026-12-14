@@ -12,6 +12,7 @@
 #include "log.h"
 #if OTA_ENABLED
 #include "ota_updater.h"
+#include "fs_update_guard.h"
 #include "update_status.h"
 #endif
 #include "wordclock.h"
@@ -495,6 +496,7 @@ static void initCommandHandlers() {
   registry.registerLambda(tUpdateCmd, [](const String&) {
     set_update_running(true);
     mqtt_publish_update_status(true);
+    FsUpdateGuard::reset();  // asked for by hand, see fs_update_guard.h
     checkForFirmwareUpdate();
     set_update_running(false);
     mqtt_publish_update_status(false);

@@ -24,6 +24,7 @@
 #include "time_mapper.h"
 #if OTA_ENABLED
 #include "ota_updater.h"
+#include "fs_update_guard.h"
 #include "update_status.h"
 #endif
 #include "led_controller.h"
@@ -64,6 +65,9 @@ static void otaUpdateTask(void* params) {
   set_update_running(true);
   mqtt_publish_update_status(true);
   setLedsSuspended(true);
+  // Asked for by hand: a filesystem version the clock had given up on gets
+  // a fresh set of attempts.
+  FsUpdateGuard::reset();
   checkForFirmwareUpdate();
   setLedsSuspended(false);
   set_update_running(false);
