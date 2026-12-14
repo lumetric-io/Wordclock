@@ -805,6 +805,28 @@ if [[ -n "$FW_VERSION" ]]; then
 }
 EOF
   sign_manifest "$ARTIFACT_DIR/manifest.json"
+
+  # Flash kit: what the browser flasher needs to put this version on a blank
+  # chip (bootloader, partition table, factory-language NVS images and
+  # flash.json). No clock ever reads it, so a failure here is reported and the
+  # release carries on: the fleet must not lose an update over a factory tool.
+  # Not signed for the same reason; the flasher checks the sha256 in flash.json.
+  echo "→ Writing flash kit"
+  KIT_ARGS=(--build-dir "$BUILD_DIR" --out-dir "$ARTIFACT_DIR"
+            --product "$PRODUCT" --version "$FW_VERSION"
+            --check-header "$PROJECT_ROOT/src/language_nvs.h")
+  if [[ -f "$PROJECT_ROOT/products/$PRODUCT/product.json" ]]; then
+    KIT_ARGS+=(--product-json "$PROJECT_ROOT/products/$PRODUCT/product.json")
+  fi
+  if $SUDO python3 "$PROJECT_ROOT/tools/make_flash_kit.py" "${KIT_ARGS[@]}"; then
+    for kit_file in "$ARTIFACT_DIR"/bootloader.bin "$ARTIFACT_DIR"/partitions.bin \
+                    "$ARTIFACT_DIR"/nvs-*.bin "$ARTIFACT_DIR"/flash.json; do
+      [[ -f "$kit_file" ]] && own_web "$kit_file"
+    done
+  else
+    echo "⚠️  flash kit not written; this version cannot be flashed from the browser."
+    echo "   Add it later with tools/publish-flash-kit.sh -p $PRODUCT -v $FW_VERSION"
+  fi
 fi
 
 # -------------------------
