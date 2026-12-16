@@ -5,14 +5,18 @@
 // uses). Output goes to the ROM console, which on these boards is the
 // USB-Serial/JTAG port, so no UART adapter is needed.
 //
-// The write test erases 8 blocks of the filesystem partition.
+// The write test erases 8 blocks of the filesystem partition, and the slot
+// test erases the whole app slot this program does not run from.
 
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <esp_flash.h>
 #include <esp_heap_caps.h>
+#include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_spi_flash.h>
+
+#include "slot_test.h"
 
 extern "C" int ets_printf(const char*, ...);
 // The USB-Serial/JTAG FIFO drops output when it is written faster than the
@@ -216,6 +220,63 @@ void testWrite() {
   free(got);
 }
 
+struct PartitionFlash {
+  const esp_partition_t* p;
+
+  bool erase(size_t off, size_t len) { return esp_partition_erase_range(p, off, len) == ESP_OK; }
+  bool write(size_t off, const uint8_t* d, size_t len) { return esp_partition_write(p, off, d, len) == ESP_OK; }
+  bool read(size_t off, uint8_t* out, size_t len) { return esp_partition_read(p, off, out, len) == ESP_OK; }
+  bool readMapped(size_t off, uint8_t* out, size_t len) {
+    const void* m = nullptr;
+    spi_flash_mmap_handle_t h;
+    if (esp_partition_mmap(p, off, len, SPI_FLASH_MMAP_DATA, &m, &h) != ESP_OK) return false;
+    memcpy(out, m, len);
+    spi_flash_munmap(h);
+    return true;
+  }
+  void progress(size_t done, size_t total) {
+    if (done % (total / 4) == 0) P("SLOT %s %u%%\n", p->label, (unsigned)(done * 100 / total));
+    delay(1);
+  }
+};
+
+// The slot the next OTA update goes to. Nothing else looks at it before a
+// clock ships: the flasher reads back only what it writes, and that is the
+// other slot. Runs once, because it takes the larger part of a minute and the
+// browser flasher waits two minutes for a verdict.
+void testUpdateSlot() {
+  const esp_partition_t* slot = esp_ota_get_next_update_partition(nullptr);
+  if (!slot || slot == esp_ota_get_running_partition()) {
+    P("SLOT no second app slot in the partition table FAIL\n");
+    failures++;
+    return;
+  }
+  uint8_t* want = (uint8_t*)heap_caps_malloc(kSlotChunk, MALLOC_CAP_INTERNAL);
+  uint8_t* got = (uint8_t*)heap_caps_malloc(kSlotChunk, MALLOC_CAP_INTERNAL);
+  if (!want || !got) {
+    P("SLOT out of memory FAIL\n");
+    failures++;
+    free(want);
+    free(got);
+    return;
+  }
+  P("SLOT %s off=0x%x size=0x%x, takes up to a minute\n", slot->label, (unsigned)slot->address, (unsigned)slot->size);
+  PartitionFlash flash{slot};
+  const uint32_t start = millis();
+  const SlotResult r = testSlot(flash, slot->size, esp_random(), want, got);
+  // No pattern left where a bootloader could look for an app.
+  esp_partition_erase_range(slot, 0, 4096);
+  P("SLOT %s api_errors=%u erase_notFF=%u api_bad=%u unwritten=%u mmap_bad=%u bad_blocks=%u ms=%u %s\n",
+    slot->label, (unsigned)r.errors, (unsigned)r.eraseBad, (unsigned)r.apiBad, (unsigned)r.unwritten,
+    (unsigned)r.mappedBad, (unsigned)r.badBlocks, (unsigned)(millis() - start), r.ok() ? "ok" : "FAIL");
+  if (!r.ok()) {
+    if (r.firstBad != SIZE_MAX) P("SLOT %s first wrong byte at flash 0x%x\n", slot->label, (unsigned)(slot->address + r.firstBad));
+    failures++;
+  }
+  free(want);
+  free(got);
+}
+
 }  // namespace
 
 void setup() {
@@ -237,12 +298,20 @@ void loop() {
     testRead();
     testLittleFs();
     testWrite();
+    // After the last run, and not on a chip that has already failed.
+    if (runNo == kRuns) {
+      if (failures) {
+        P("SLOT skipped, earlier checks failed\n");
+      } else {
+        testUpdateSlot();
+      }
+    }
   }
   if (runNo >= kRuns) {
     if (failures) {
       P("RESULT: FAIL (%u failing checks in %u runs)\n", (unsigned)failures, (unsigned)runNo);
     } else {
-      P("RESULT: PASS (%u runs)\n", (unsigned)runNo);
+      P("RESULT: PASS (%u runs, update slot checked)\n", (unsigned)runNo);
     }
   }
   delay(6000);
