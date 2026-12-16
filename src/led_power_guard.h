@@ -8,7 +8,7 @@
 // cable does not have that: it browned out on light colours at half brightness,
 // while the same charger with a 0.5 m cable was fine (M-17). A limit low enough
 // for that cable would dim every clock, so instead each brownout reset lowers
-// the limit of this one clock by a third. Switching the power off and on
+// the limit of this one clock by a tenth. Switching the power off and on
 // restores the product's limit, because that is when a cable gets replaced.
 
 // Lowest limit the guard goes to: below this the face is hardly readable, and a
@@ -27,7 +27,7 @@ inline uint16_t ledPowerLimitForBoot(uint16_t productMa, uint16_t storedMa, LedP
   uint16_t limit = productMa;
   if (storedMa >= LED_POWER_FLOOR_MA && storedMa < productMa) limit = storedMa;
   if (boot == LedPowerBoot::Brownout) {
-    limit = static_cast<uint16_t>(static_cast<uint32_t>(limit) * 2 / 3);
+    limit = static_cast<uint16_t>(static_cast<uint32_t>(limit) * 9 / 10);
     if (limit < LED_POWER_FLOOR_MA) limit = LED_POWER_FLOOR_MA;
   }
   return limit;
