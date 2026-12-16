@@ -62,6 +62,7 @@ static bool g_ledsSuspended = false;
 
 // Current budget of this boot, see led_power_guard.h.
 static uint16_t g_powerLimitMa = LED_POWER_LIMIT_MA;
+static uint16_t g_brownoutCount = 0;
 
 // What showLeds() last drew, so ledsTick() can redraw it while a fade runs.
 static std::vector<uint16_t> g_lastIndices;
@@ -310,22 +311,46 @@ void earlyLedClear() {
 #endif
 }
 
+#ifndef PIO_UNIT_TESTING
+// Writes only on a change, so an ordinary restart costs no flash write.
+static void storeUShort(Preferences& prefs, const char* key, uint16_t stored, uint16_t value) {
+  if (value == stored) return;
+  if (value) prefs.putUShort(key, value);
+  else prefs.remove(key);
+}
+#endif
+
 void initLedPowerLimit() {
-#if !defined(PIO_UNIT_TESTING) && LED_POWER_LIMIT_MA > 0
+#ifndef PIO_UNIT_TESTING
   const esp_reset_reason_t reason = esp_reset_reason();
   const LedPowerBoot boot = reason == ESP_RST_POWERON    ? LedPowerBoot::PowerOn
                             : reason == ESP_RST_BROWNOUT ? LedPowerBoot::Brownout
                                                          : LedPowerBoot::Other;
   Preferences prefs;
   prefs.begin("wc_power", false);
-  const uint16_t stored = prefs.getUShort("limit_ma", 0);
-  g_powerLimitMa = ledPowerLimitForBoot(LED_POWER_LIMIT_MA, stored, boot);
-  const uint16_t keep = g_powerLimitMa < LED_POWER_LIMIT_MA ? g_powerLimitMa : 0;
-  if (keep != stored) {
-    if (keep) prefs.putUShort("limit_ma", keep);
-    else prefs.remove("limit_ma");
-  }
+  const uint16_t storedLimit = prefs.getUShort("limit_ma", 0);
+  const uint16_t storedCount = prefs.getUShort("brownouts", 0);
+  g_powerLimitMa = ledPowerLimitForBoot(LED_POWER_LIMIT_MA, storedLimit, boot);
+  g_brownoutCount = ledBrownoutCountForBoot(storedCount, boot);
+  storeUShort(prefs, "limit_ma", storedLimit, g_powerLimitMa < LED_POWER_LIMIT_MA ? g_powerLimitMa : 0);
+  storeUShort(prefs, "brownouts", storedCount, g_brownoutCount);
   prefs.end();
+#endif
+}
+
+uint16_t getLedPowerLimitMa() {
+#ifndef PIO_UNIT_TESTING
+  return g_powerLimitMa;
+#else
+  return LED_POWER_LIMIT_MA;
+#endif
+}
+
+uint16_t getBrownoutCount() {
+#ifndef PIO_UNIT_TESTING
+  return g_brownoutCount;
+#else
+  return 0;
 #endif
 }
 

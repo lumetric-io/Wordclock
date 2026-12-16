@@ -14,6 +14,7 @@
 #include "display_settings.h"
 #include "grid_layout.h"
 #include "language_settings.h"
+#include "led_controller.h"
 #include "led_state.h"
 #include "log.h"
 #include "night_mode.h"
@@ -329,6 +330,14 @@ bool sendHeartbeat() {
   // resetReason: esp_reset_reason_t as int. 0=UNKNOWN, 1=POWERON, 2=EXT, 3=SW, 4=PANIC,
   // 5=INT_WDT, 6=TASK_WDT, 7=WDT, 8=DEEPSLEEP, 9=BROWNOUT, 10=SDIO. See docs/HEARTBEAT_RESET_REASON.md
   req["resetReason"] = (int)esp_reset_reason();
+
+  // Is this clock on a supply or cable that cannot carry it? ledLimitMa is the
+  // LED current budget in force, lowered after every brownout reset and back to
+  // the product's own after a power cycle (led_power_guard.h). Left out on a
+  // product without a budget: 0 would read as "no light". brownoutCount counts
+  // since the last power cycle.
+  if (getLedPowerLimitMa() > 0) req["ledLimitMa"] = (long)getLedPowerLimitMa();
+  req["brownoutCount"] = (long)getBrownoutCount();
   
   // Wordclock state
   req["brightness"] = ledState.getBrightness();

@@ -156,6 +156,14 @@ TEST(LedPowerGuard, NonsenseInStorageIsIgnored) {
   EXPECT_EQ(2000, ledPowerLimitForBoot(2000, 5, LedPowerBoot::Other));
 }
 
+TEST(LedPowerGuard, BrownoutsAreCountedSinceThePowerCycle) {
+  EXPECT_EQ(1, ledBrownoutCountForBoot(0, LedPowerBoot::Brownout));
+  EXPECT_EQ(8, ledBrownoutCountForBoot(7, LedPowerBoot::Brownout));
+  EXPECT_EQ(7, ledBrownoutCountForBoot(7, LedPowerBoot::Other));
+  EXPECT_EQ(0, ledBrownoutCountForBoot(7, LedPowerBoot::PowerOn));
+  EXPECT_EQ(65535, ledBrownoutCountForBoot(65535, LedPowerBoot::Brownout));
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
