@@ -7,6 +7,8 @@
 #include "logo_leds.h"
 #endif
 
+#include "led_fade.h"
+#include "led_power.h"
 #include "led_segments.h"
 #include <vector>
 
@@ -51,6 +53,14 @@ static uint16_t g_cfgClockTotal = 0xFFFF;
 static uint16_t g_cfgLogoCount = 0xFFFF;
 
 static bool g_ledsSuspended = false;
+
+// What showLeds() last drew, so ledsTick() can redraw it while a fade runs.
+static std::vector<uint16_t> g_lastIndices;
+static unsigned long g_lastShowMs = 0;
+static LedFade g_clockFade;  // r, g, b, w of the clock, brightness applied
+#if defined(PRODUCT_VARIANT_LOGO)
+static LedFade g_logoFade;   // r, g, b per logo LED, brightness applied
+#endif
 
 #if defined(PRODUCT_VARIANT_LOGO)
 static const uint8_t DIAG_MAX = 4;
@@ -133,45 +143,60 @@ static void clearClockStrips() {
   }
 }
 
-static void showClockStrips() {
-  for (uint8_t s = 0; s < g_segmentCount; ++s) {
-    if (g_segments[s].source == LedBuffer::CLOCK) g_strips[s].show();
-  }
+// Brightness is applied to the colours here and the strips always run unscaled,
+// so the buffers hold exactly what goes on the wire and can be added up.
+static uint8_t applyBrightness(uint8_t value, uint8_t brightness) {
+#if defined(PRODUCT_VARIANT_LOGO)
+  return static_cast<uint8_t>((static_cast<uint16_t>(value) * brightness) / 255);
+#else
+  // The rounding of Adafruit_NeoPixel::setBrightness(), which did this before.
+  return static_cast<uint8_t>((static_cast<uint32_t>(value) * (brightness + 1u)) >> 8);
+#endif
 }
 
-// Apply the per-build brightness policy, then push every segment to the wire.
-// Logo builds pre-multiply colours and run the strips at 255 (so clock and logo
-// keep independent brightnesses); non-logo builds let the hardware scale raw
-// colours via setBrightness() — matching the pre-refactor behaviour exactly.
-static void finalizeAndShow(uint8_t clockBrightness) {
-#if defined(PRODUCT_VARIANT_LOGO)
-  (void)clockBrightness;
-#endif
+// Scale the whole frame, clock and logo together, down to the product's current
+// budget. No-op for products without one.
+static void limitPower() {
+#if LED_POWER_LIMIT_MA > 0
+  uint32_t sum = 0;
+  uint32_t ledCount = 0;
   for (uint8_t s = 0; s < g_segmentCount; ++s) {
-#if defined(PRODUCT_VARIANT_LOGO)
-    g_strips[s].setBrightness(255);
-#else
-    g_strips[s].setBrightness(clockBrightness);
-#endif
+    const uint8_t* px = g_strips[s].getPixels();
+    const uint32_t bytes = static_cast<uint32_t>(g_strips[s].numPixels()) * 4;
+    for (uint32_t i = 0; px && i < bytes; ++i) sum += px[i];
+    ledCount += g_strips[s].numPixels();
   }
+  const uint16_t scale = ledPowerScale(sum, ledCount, LED_POWER_LIMIT_MA);
+  if (scale >= 256) return;
+  for (uint8_t s = 0; s < g_segmentCount; ++s) {
+    uint8_t* px = g_strips[s].getPixels();
+    const uint32_t bytes = static_cast<uint32_t>(g_strips[s].numPixels()) * 4;
+    for (uint32_t i = 0; px && i < bytes; ++i) px[i] = ledApplyPowerScale(px[i], scale);
+  }
+#endif
+}
+
+// The only way a lit frame reaches the strips, so nothing bypasses the limit.
+static void finalizeAndShow() {
+  limitPower();
   for (uint8_t s = 0; s < g_segmentCount; ++s) {
     g_strips[s].show();
   }
+  g_lastShowMs = millis();
 }
 
 static void showSuspended() {
+  g_clockFade.toBlack();
+#if defined(PRODUCT_VARIANT_LOGO)
+  g_logoFade.toBlack();
+#endif
   for (uint8_t s = 0; s < g_segmentCount; ++s) {
     g_strips[s].clear();
-    g_strips[s].setBrightness(0);
     g_strips[s].show();
   }
 }
 
 #if defined(PRODUCT_VARIANT_LOGO)
-static uint8_t applyBrightness(uint8_t value, uint8_t brightness) {
-  return static_cast<uint8_t>((static_cast<uint16_t>(value) * brightness) / 255);
-}
-
 // Route a logo index to the dedicated logo segment, or — when the logo shares
 // the clock chain — to the tail of the clock buffer.
 static inline void logoSetPixel(uint16_t logoIdx, uint32_t color) {
@@ -191,12 +216,18 @@ static void renderLogoLeds() {
   const LogoLedColor* colors = logoLeds.getColors();
   uint8_t logoBrightness = nightMode.applyToBrightness(logoLeds.getBrightness());
   uint16_t count = getLogoLedCount();
+  std::vector<uint8_t> target;
+  target.reserve(static_cast<size_t>(count) * 3);
   for (uint16_t i = 0; i < count; ++i) {
-    const LogoLedColor& c = colors[i];
-    logoSetPixel(i, Adafruit_NeoPixel::Color(applyBrightness(c.r, logoBrightness),
-                                             applyBrightness(c.g, logoBrightness),
-                                             applyBrightness(c.b, logoBrightness),
-                                             0));
+    target.push_back(applyBrightness(colors[i].r, logoBrightness));
+    target.push_back(applyBrightness(colors[i].g, logoBrightness));
+    target.push_back(applyBrightness(colors[i].b, logoBrightness));
+  }
+  g_logoFade.setTarget(target, millis());
+  for (uint16_t i = 0; i < count; ++i) {
+    const size_t base = static_cast<size_t>(i) * 3;
+    logoSetPixel(i, Adafruit_NeoPixel::Color(g_logoFade.at(base), g_logoFade.at(base + 1),
+                                             g_logoFade.at(base + 2), 0));
   }
 }
 
@@ -216,7 +247,7 @@ void setDiagLedOverride(const uint16_t* indices, uint8_t count, uint8_t r,
     for (uint8_t i = 0; i < g_diagCount; ++i) {
       clockSetPixel(g_diagIndices[i], Adafruit_NeoPixel::Color(r, g, b, w));
     }
-    showClockStrips();
+    finalizeAndShow();
   }
 }
 
@@ -225,7 +256,7 @@ void clearDiagLedOverride() {
     for (uint8_t i = 0; i < g_diagCount; ++i) {
       clockSetPixel(g_diagIndices[i], 0);
     }
-    showClockStrips();
+    finalizeAndShow();
   }
   g_diagCount = 0;
 }
@@ -273,20 +304,10 @@ void earlyLedClear() {
 void initLeds() {
 #ifndef PIO_UNIT_TESTING
   ensureSegments();
-#if defined(PRODUCT_VARIANT_LOGO)
   for (uint8_t s = 0; s < g_segmentCount; ++s) {
-    g_strips[s].setBrightness(255);
     g_strips[s].clear();
     g_strips[s].show();
   }
-#else
-  uint8_t brightness = nightMode.applyToBrightness(ledState.getBrightness());
-  for (uint8_t s = 0; s < g_segmentCount; ++s) {
-    g_strips[s].setBrightness(brightness);
-    g_strips[s].clear();
-    g_strips[s].show();
-  }
-#endif
 #else
   lastShown.clear();
 #endif
@@ -304,35 +325,53 @@ void setLedsSuspended(bool suspended) {
 #endif
 }
 
-void showLeds(const std::vector<uint16_t> &ledIndices) {
 #ifndef PIO_UNIT_TESTING
+static void renderClock() {
   ensureSegments();
   if (g_ledsSuspended) {
     showSuspended();
     return;
   }
   clearClockStrips();
-  uint8_t clockBrightness = nightMode.applyToBrightness(ledState.getBrightness());
-  uint8_t r, g, b, w;
-  ledState.getRGBW(r, g, b, w);
-  for (uint16_t idx : ledIndices) {
-#if defined(PRODUCT_VARIANT_LOGO)
-    clockSetPixel(idx,
-                  Adafruit_NeoPixel::Color(applyBrightness(r, clockBrightness),
-                                           applyBrightness(g, clockBrightness),
-                                           applyBrightness(b, clockBrightness),
-                                           applyBrightness(w, clockBrightness)));
-#else
-    clockSetPixel(idx, Adafruit_NeoPixel::Color(r, g, b, w));
-#endif
+  if (g_lastIndices.empty()) {
+    // Off at once; whatever lights up next fades in from black.
+    g_clockFade.toBlack();
+  } else {
+    const uint8_t brightness = nightMode.applyToBrightness(ledState.getBrightness());
+    uint8_t r, g, b, w;
+    ledState.getRGBW(r, g, b, w);
+    g_clockFade.setTarget({applyBrightness(r, brightness), applyBrightness(g, brightness),
+                           applyBrightness(b, brightness), applyBrightness(w, brightness)},
+                          millis());
+    const uint32_t color = Adafruit_NeoPixel::Color(g_clockFade.at(0), g_clockFade.at(1),
+                                                    g_clockFade.at(2), g_clockFade.at(3));
+    for (uint16_t idx : g_lastIndices) clockSetPixel(idx, color);
   }
 #if defined(PRODUCT_VARIANT_LOGO)
   renderLogoLeds();
   applyDiagOverride();
 #endif
-  finalizeAndShow(clockBrightness);
+  finalizeAndShow();
+}
+#endif
+
+void showLeds(const std::vector<uint16_t> &ledIndices) {
+#ifndef PIO_UNIT_TESTING
+  g_lastIndices = ledIndices;
+  renderClock();
 #else
   lastShown = ledIndices;
+#endif
+}
+
+void ledsTick() {
+#ifndef PIO_UNIT_TESTING
+  bool fading = g_clockFade.active();
+#if defined(PRODUCT_VARIANT_LOGO)
+  fading = fading || g_logoFade.active();
+#endif
+  if (g_ledsSuspended || !fading || millis() - g_lastShowMs < LedFade::STEP_MS) return;
+  renderClock();
 #endif
 }
 
@@ -347,20 +386,16 @@ void showLedsColor(const std::vector<uint16_t> &ledIndices,
   clearClockStrips();
   uint8_t brightness = nightMode.applyToBrightness(ledState.getBrightness());
   for (uint16_t idx : ledIndices) {
-#if defined(PRODUCT_VARIANT_LOGO)
     clockSetPixel(idx, Adafruit_NeoPixel::Color(applyBrightness(r, brightness),
                                                 applyBrightness(g, brightness),
                                                 applyBrightness(b, brightness),
                                                 applyBrightness(w, brightness)));
-#else
-    clockSetPixel(idx, Adafruit_NeoPixel::Color(r, g, b, w));
-#endif
   }
 #if defined(PRODUCT_VARIANT_LOGO)
   renderLogoLeds();
   applyDiagOverride();
 #endif
-  finalizeAndShow(brightness);
+  finalizeAndShow();
 #else
   (void)ledIndices;
   (void)r;
@@ -379,16 +414,12 @@ void setLedsColorOverlay(const std::vector<uint16_t> &ledIndices,
   }
   uint8_t brightness = nightMode.applyToBrightness(ledState.getBrightness());
   for (uint16_t idx : ledIndices) {
-#if defined(PRODUCT_VARIANT_LOGO)
     clockSetPixel(idx, Adafruit_NeoPixel::Color(applyBrightness(r, brightness),
                                                 applyBrightness(g, brightness),
                                                 applyBrightness(b, brightness),
                                                 applyBrightness(w, brightness)));
-#else
-    clockSetPixel(idx, Adafruit_NeoPixel::Color(r, g, b, w));
-#endif
   }
-  finalizeAndShow(brightness);
+  finalizeAndShow();
 #else
   (void)ledIndices;
   (void)r;
@@ -417,21 +448,17 @@ void showLedsWithBrightness(const std::vector<uint16_t> &ledIndices,
     uint8_t finalG = (g * multiplier) / 255;
     uint8_t finalB = (b * multiplier) / 255;
     uint8_t finalW = (w * multiplier) / 255;
-#if defined(PRODUCT_VARIANT_LOGO)
     clockSetPixel(idx,
                   Adafruit_NeoPixel::Color(applyBrightness(finalR, brightness),
                                            applyBrightness(finalG, brightness),
                                            applyBrightness(finalB, brightness),
                                            applyBrightness(finalW, brightness)));
-#else
-    clockSetPixel(idx, Adafruit_NeoPixel::Color(finalR, finalG, finalB, finalW));
-#endif
   }
 #if defined(PRODUCT_VARIANT_LOGO)
   renderLogoLeds();
   applyDiagOverride();
 #endif
-  finalizeAndShow(brightness);
+  finalizeAndShow();
 #else
   lastShown = ledIndices;
 #endif

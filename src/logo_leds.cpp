@@ -26,7 +26,7 @@ void LogoLeds::begin() {
 void LogoLeds::setBrightness(uint8_t b) {
   if (brightness == b) return;
   brightness = b;
-  persistBrightness();
+  markDirty();
 }
 
 bool LogoLeds::setColor(uint16_t index, uint8_t r, uint8_t g, uint8_t b, bool persist) {
@@ -35,7 +35,7 @@ bool LogoLeds::setColor(uint16_t index, uint8_t r, uint8_t g, uint8_t b, bool pe
   colors[index].g = g;
   colors[index].b = b;
   if (persist) {
-    persistColors();
+    markDirty();
   }
   return true;
 }
@@ -48,7 +48,7 @@ void LogoLeds::setAll(uint8_t r, uint8_t g, uint8_t b) {
     c.g = g;
     c.b = b;
   }
-  persistColors();
+  markDirty();
 }
 
 LogoLedColor LogoLeds::getColor(uint16_t index) const {
@@ -57,20 +57,25 @@ LogoLedColor LogoLeds::getColor(uint16_t index) const {
 }
 
 void LogoLeds::flushColors() {
-  persistColors();
+  markDirty();
 }
 
-void LogoLeds::persistBrightness() {
+void LogoLeds::markDirty() {
+  dirty = true;
+  lastChangeMs = millis();
+}
+
+void LogoLeds::flush() {
+  if (!dirty) return;
   prefs.begin("logo", false);
   prefs.putUChar("br", brightness);
+  prefs.putBytes("clr", colors, sizeof(LogoLedColor) * getLogoLedCount());
   prefs.end();
+  dirty = false;
 }
 
-void LogoLeds::persistColors() {
-  prefs.begin("logo", false);
-  uint16_t count = getLogoLedCount();
-  prefs.putBytes("clr", colors, sizeof(LogoLedColor) * count);
-  prefs.end();
+void LogoLeds::loop() {
+  if (dirty && millis() - lastChangeMs >= AUTO_FLUSH_DELAY_MS) flush();
 }
 
 uint16_t getLogoStartIndex() {

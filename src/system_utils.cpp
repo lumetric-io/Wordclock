@@ -9,11 +9,17 @@
 // flush helper are excluded entirely to keep the bootstrap link minimal.
 #include "display_settings.h"
 #include "led_state.h"
+#if defined(PRODUCT_VARIANT_LOGO)
+#include "logo_leds.h"
+#endif
 #include "night_mode.h"
 
 void flushAllSettings() {
   logDebug("Flushing all settings to persistent storage...");
   ledState.flush();
+#if defined(PRODUCT_VARIANT_LOGO)
+  logoLeds.flush();
+#endif
   displaySettings.flush();
   nightMode.flush();
   logDebug("Settings flush complete");

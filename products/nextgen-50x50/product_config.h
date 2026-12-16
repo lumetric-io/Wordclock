@@ -5,6 +5,8 @@
 #define UI_VERSION "ui-nextgen-50x50-26.09.01-rc.4"
 #define PRODUCT_VARIANT_NEXTGEN 1
 #define DATA_PIN 4
+// Keeps the LEDs plus the ESP32 within a 5 V / 3 A USB charger. See led_power.h.
+#define LED_POWER_LIMIT_MA 2000
 #define SUPPORT_OTA_V2 1
 #define BLE_PROVISIONING_ENABLED 0
 #define WIFI_MANAGER_ENABLED 1

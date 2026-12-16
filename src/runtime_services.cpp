@@ -16,9 +16,13 @@
 #include "device_registration.h"
 #include "display_settings.h"
 #include "heartbeat.h"
+#include "led_controller.h"
 #include "led_events.h"
 #include "led_state.h"
 #include "log.h"
+#if defined(PRODUCT_VARIANT_LOGO)
+#include "logo_leds.h"
+#endif
 #include "mqtt_client.h"
 #include "mqtt_init.h"
 #include "network_init.h"
@@ -179,6 +183,9 @@ bool runtimeHandleNoWifiLoop(unsigned long nowMs) {
   if (!isWiFiConnected()) {
     if (nowMs - g_lastSettingsFlushPortalMs >= 5000) {
       ledState.loop();
+#if defined(PRODUCT_VARIANT_LOGO)
+      logoLeds.loop();
+#endif
       displaySettings.loop();
       nightMode.loop();
       g_lastSettingsFlushPortalMs = nowMs;
@@ -241,6 +248,9 @@ void runtimeHandleOnlineServices(WebServer& server, unsigned long nowMs) {
 void runtimeHandlePeriodicSettings(unsigned long nowMs, unsigned long intervalMs) {
   if (nowMs - g_lastSettingsFlushMs >= intervalMs) {
     ledState.loop();
+#if defined(PRODUCT_VARIANT_LOGO)
+    logoLeds.loop();
+#endif
     displaySettings.loop();
     nightMode.loop();
     g_lastSettingsFlushMs = nowMs;
@@ -256,6 +266,8 @@ bool runtimeHandleStartupSequence(StartupSequence& startupSequence) {
 }
 
 void runtimeHandleWordclockLoop(unsigned long nowMs) {
+  // Finer steps than the 50 ms frame below while a colour or brightness fades.
+  ledsTick();
   if (nowMs - g_lastLoopMs >= 50) {
     g_lastLoopMs = nowMs;
     runWordclockLoop();
