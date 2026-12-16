@@ -32,3 +32,13 @@ inline uint16_t ledPowerLimitForBoot(uint16_t productMa, uint16_t storedMa, LedP
   }
   return limit;
 }
+
+// Brownout resets since the power was last switched on. The heartbeat carries
+// it: resetReason only shows the latest restart, so ten brownouts between two
+// beats look like one, and a clock that keeps resetting at the floor looks like
+// one that settled there.
+inline uint16_t ledBrownoutCountForBoot(uint16_t storedCount, LedPowerBoot boot) {
+  if (boot == LedPowerBoot::PowerOn) return 0;
+  if (boot == LedPowerBoot::Brownout && storedCount < UINT16_MAX) return storedCount + 1;
+  return storedCount;
+}
