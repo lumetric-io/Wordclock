@@ -15,6 +15,8 @@ void initLedPowerLimit();
 void logLedPowerLimit();
 /** Current budget of this boot in mA, 0 = this product has none. */
 uint16_t getLedPowerLimitMa();
+/** How much of the set brightness the budget left of the last frame: 100 = not dimmed. */
+uint8_t getLedPowerScalePercent();
 /** Brownout resets since the power was last switched on. */
 uint16_t getBrownoutCount();
 void initLeds();

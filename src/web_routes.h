@@ -26,6 +26,7 @@
 #include "update_status.h"
 #endif
 #include "led_controller.h"
+#include "led_power.h"
 #include "led_events.h"
 #include "config.h"
 #include "display_settings.h"
@@ -914,6 +915,13 @@ void setupWebRoutes() {
     doc["sdk"] = ESP.getSdkVersion();
     doc["rssi"] = WiFi.RSSI();
     doc["product_id"] = PRODUCT_ID;
+#if LED_POWER_LIMIT_MA > 0
+    // Power card on the admin page. Absent on a product without a LED budget.
+    doc["led_limit_ma"] = getLedPowerLimitMa();
+    doc["led_limit_max_ma"] = LED_POWER_LIMIT_MA;
+    doc["led_scale_percent"] = getLedPowerScalePercent();
+#endif
+    doc["brownout_count"] = getBrownoutCount();
 #if defined(PRODUCT_VARIANT_MINI)
     doc["product"] = "mini";
 #elif defined(PRODUCT_VARIANT_LOGO)

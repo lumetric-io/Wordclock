@@ -63,6 +63,7 @@ static bool g_ledsSuspended = false;
 // Current budget of this boot, see led_power_guard.h.
 static uint16_t g_powerLimitMa = LED_POWER_LIMIT_MA;
 static uint16_t g_brownoutCount = 0;
+static uint16_t g_powerScale = 256;  // what limitPower() did to the last frame, 256 = nothing
 
 // What showLeds() last drew, so ledsTick() can redraw it while a fade runs.
 static std::vector<uint16_t> g_lastIndices;
@@ -177,6 +178,7 @@ static void limitPower() {
     ledCount += g_strips[s].numPixels();
   }
   const uint16_t scale = ledPowerScale(sum, ledCount, g_powerLimitMa);
+  g_powerScale = scale;
   if (scale >= 256) return;
   for (uint8_t s = 0; s < g_segmentCount; ++s) {
     uint8_t* px = g_strips[s].getPixels();
@@ -343,6 +345,14 @@ uint16_t getLedPowerLimitMa() {
   return g_powerLimitMa;
 #else
   return LED_POWER_LIMIT_MA;
+#endif
+}
+
+uint8_t getLedPowerScalePercent() {
+#ifndef PIO_UNIT_TESTING
+  return static_cast<uint8_t>(static_cast<uint32_t>(g_powerScale) * 100 / 256);
+#else
+  return 100;
 #endif
 }
 
