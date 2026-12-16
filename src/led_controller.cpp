@@ -2,6 +2,7 @@
 #include "config.h"
 #include "grid_layout.h"
 #include "led_state.h"
+#include "log.h"
 #include "night_mode.h"
 #if defined(PRODUCT_VARIANT_LOGO)
 #include "logo_leds.h"
@@ -9,7 +10,12 @@
 
 #include "led_fade.h"
 #include "led_power.h"
+#include "led_power_guard.h"
 #include "led_segments.h"
+#ifndef PIO_UNIT_TESTING
+#include <Preferences.h>
+#include <esp_system.h>
+#endif
 #include <vector>
 
 #if defined(PRODUCT_VARIANT_LOGO) && defined(LOGO_DATA_PIN)
@@ -53,6 +59,9 @@ static uint16_t g_cfgClockTotal = 0xFFFF;
 static uint16_t g_cfgLogoCount = 0xFFFF;
 
 static bool g_ledsSuspended = false;
+
+// Current budget of this boot, see led_power_guard.h.
+static uint16_t g_powerLimitMa = LED_POWER_LIMIT_MA;
 
 // What showLeds() last drew, so ledsTick() can redraw it while a fade runs.
 static std::vector<uint16_t> g_lastIndices;
@@ -166,7 +175,7 @@ static void limitPower() {
     for (uint32_t i = 0; px && i < bytes; ++i) sum += px[i];
     ledCount += g_strips[s].numPixels();
   }
-  const uint16_t scale = ledPowerScale(sum, ledCount, LED_POWER_LIMIT_MA);
+  const uint16_t scale = ledPowerScale(sum, ledCount, g_powerLimitMa);
   if (scale >= 256) return;
   for (uint8_t s = 0; s < g_segmentCount; ++s) {
     uint8_t* px = g_strips[s].getPixels();
@@ -298,6 +307,33 @@ void earlyLedClear() {
   g_segmentsReady = false;
   g_cfgClockTotal = 0xFFFF;
   g_cfgLogoCount = 0xFFFF;
+#endif
+}
+
+void initLedPowerLimit() {
+#if !defined(PIO_UNIT_TESTING) && LED_POWER_LIMIT_MA > 0
+  const esp_reset_reason_t reason = esp_reset_reason();
+  const LedPowerBoot boot = reason == ESP_RST_POWERON    ? LedPowerBoot::PowerOn
+                            : reason == ESP_RST_BROWNOUT ? LedPowerBoot::Brownout
+                                                         : LedPowerBoot::Other;
+  Preferences prefs;
+  prefs.begin("wc_power", false);
+  const uint16_t stored = prefs.getUShort("limit_ma", 0);
+  g_powerLimitMa = ledPowerLimitForBoot(LED_POWER_LIMIT_MA, stored, boot);
+  const uint16_t keep = g_powerLimitMa < LED_POWER_LIMIT_MA ? g_powerLimitMa : 0;
+  if (keep != stored) {
+    if (keep) prefs.putUShort("limit_ma", keep);
+    else prefs.remove("limit_ma");
+  }
+  prefs.end();
+#endif
+}
+
+void logLedPowerLimit() {
+#if !defined(PIO_UNIT_TESTING) && LED_POWER_LIMIT_MA > 0
+  if (g_powerLimitMa >= LED_POWER_LIMIT_MA) return;
+  logWarn(String("LEDs limited to ") + g_powerLimitMa + " mA instead of " + LED_POWER_LIMIT_MA +
+          " mA after a brownout: use a shorter or thicker USB cable, then switch the power off and on");
 #endif
 }
 

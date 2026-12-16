@@ -8,6 +8,10 @@
 
 // Export the function prototypes:
 void earlyLedClear();  // Call as early as possible in setup() to prevent garbage LED flashes
+/** Sets the current budget of this boot: lower after a brownout, back to normal after a power cycle. Call before the first lit frame. */
+void initLedPowerLimit();
+/** Logs a lowered current budget. Call once the log file is open. */
+void logLedPowerLimit();
 void initLeds();
 void showLeds(const std::vector<uint16_t> &ledIndices);
 /** Redraws the last showLeds() frame while a colour or brightness fade is running. Call from the loop, between regular frames. */

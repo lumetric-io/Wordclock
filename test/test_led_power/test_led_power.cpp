@@ -2,6 +2,7 @@
 
 #include "../../src/led_fade.h"
 #include "../../src/led_power.h"
+#include "../../src/led_power_guard.h"
 
 namespace {
 
@@ -125,6 +126,33 @@ TEST(LedPower, ZeroMeansNoLimit) {
 
 TEST(LedPower, BudgetBelowIdleGivesBlack) {
   EXPECT_EQ(0, ledPowerScale(1000, 600, 500));
+}
+
+TEST(LedPowerGuard, EachBrownoutLowersTheLimitToTheFloor) {
+  uint16_t ma = 0;
+  const uint16_t expected[] = {1333, 888, 592, 400, 400};
+  for (uint16_t want : expected) {
+    ma = ledPowerLimitForBoot(2000, ma, LedPowerBoot::Brownout);
+    EXPECT_EQ(want, ma);
+  }
+}
+
+TEST(LedPowerGuard, OtherRestartsKeepWhatWasLearned) {
+  EXPECT_EQ(888, ledPowerLimitForBoot(2000, 888, LedPowerBoot::Other));
+  EXPECT_EQ(2000, ledPowerLimitForBoot(2000, 0, LedPowerBoot::Other));
+}
+
+TEST(LedPowerGuard, PowerCycleRestoresTheProductLimit) {
+  EXPECT_EQ(2000, ledPowerLimitForBoot(2000, 592, LedPowerBoot::PowerOn));
+}
+
+TEST(LedPowerGuard, ProductWithoutLimitStaysWithout) {
+  EXPECT_EQ(0, ledPowerLimitForBoot(0, 592, LedPowerBoot::Brownout));
+}
+
+TEST(LedPowerGuard, NonsenseInStorageIsIgnored) {
+  EXPECT_EQ(2000, ledPowerLimitForBoot(2000, 9999, LedPowerBoot::Other));
+  EXPECT_EQ(2000, ledPowerLimitForBoot(2000, 5, LedPowerBoot::Other));
 }
 
 int main(int argc, char** argv) {
