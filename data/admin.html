@@ -238,6 +238,23 @@
           </div>
         </div>
       </section>
+<section class="chapter hidden" id="powerSection">
+        <header class="section-head">
+          <span class="section-num">12</span>
+          <h2 class="section-title" data-i18n="admin.power.title">Power</h2>
+        </header>
+        <div class="section-aside">
+          <span class="label" data-i18n="admin.power.label">LEDs</span>
+          <div class="section-body">
+            <dl class="dl">
+              <dt data-i18n="admin.power.limit">Current limit</dt><dd id="powerLimit">—</dd>
+              <dt data-i18n="admin.power.dimmed">Dimmed right now</dt><dd id="powerDimmed">—</dd>
+              <dt data-i18n="admin.power.dips">Restarts from low voltage</dt><dd id="powerDips">—</dd>
+            </dl>
+            <p id="powerStatus" class="help"></p>
+          </div>
+        </div>
+      </section>
 <section class="chapter">
         <header class="section-head">
           <span class="section-num">08</span>
@@ -807,6 +824,39 @@
       });
     }
 
+    // Power: is this clock dimming itself because its charger or cable is too weak?
+    let powerInfo = null;
+    function renderPower() {
+      const section = document.getElementById('powerSection');
+      // No limit reported: a product without one, or firmware older than this page.
+      const known = !!powerInfo && powerInfo.led_limit_ma > 0;
+      section.classList.toggle('hidden', !known);
+      if (!known) return;
+      const fill = (text, values) => text.replace(/\{(\w+)\}/g, (m, name) => values[name]);
+      const { led_limit_ma: limit, led_limit_max_ma: max, led_scale_percent: scale, brownout_count: dips } = powerInfo;
+      document.getElementById('powerLimit').textContent = limit < max
+        ? fill(T('admin.power.limit_lowered', '{limit} mA (normally {max} mA)'), { limit, max })
+        : fill(T('admin.power.limit_normal', '{limit} mA'), { limit });
+      document.getElementById('powerDimmed').textContent = scale < 100
+        ? fill(T('admin.power.dimmed_yes', 'Yes, to {scale}% of the set brightness'), { scale })
+        : T('admin.power.dimmed_no', 'No');
+      document.getElementById('powerDips').textContent =
+        fill(T('admin.power.dips_value', '{dips} since the power was switched on'), { dips });
+      document.getElementById('powerStatus').textContent = dips > 0
+        ? T('admin.power.advice', 'The voltage dropped too far, so the clock limits its LEDs. Use a shorter or thicker USB cable or another charger, then switch the power off and on.')
+        : '';
+    }
+    function showPower(info) { powerInfo = info; renderPower(); }
+    window.addEventListener('chronolett:lang', renderPower);
+    // Colour, brightness and the words that are lit all change the dimming.
+    setInterval(async () => {
+      if (document.hidden || !document.querySelector('.tab-panel.active[data-panel="system"]')) return;
+      try {
+        const res = await fetch('/api/device/info', { cache: 'no-store' });
+        if (res.ok) showPower(await res.json());
+      } catch (err) {}
+    }, 5000);
+
     // Build info
     const buildStatus = document.getElementById('buildInfoStatus');
     async function loadBuildInfo() {
@@ -825,6 +875,7 @@
         set('buildEnv', info.environment);
         set('buildDeviceId', devInfo.device_id);
         set('buildHardwareId', devInfo.hardware_id);
+        showPower(devInfo);
         const syncSection = document.getElementById('syncUiSection');
         const channelSection = document.getElementById('releaseChannelSection');
         const updatePageLink = document.getElementById('updatePageLink');
