@@ -43,10 +43,14 @@ void syncUiFilesFromConfiguredVersion() {}
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <Update.h>
+#include <Preferences.h>
+#include <esp_partition.h>
+#include <mbedtls/md.h>
 #include <vector>
 #include <algorithm>
 #include <cstring>
 #include <cctype>
+#include "fs_install_check.h"
 #include "log.h"
 #include "secrets.h"
 #include "display_settings.h"
@@ -364,7 +368,7 @@ static bool isVersionNewer(const String& remote, const String& current) {
   return true;
 }
 
-static bool performHttpOta(const String& firmwareUrl, WiFiClient& client) {
+static bool performHttpOtaOnce(const String& firmwareUrl, WiFiClient& client) {
   HTTPClient http;
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setTimeout(15000);
@@ -407,7 +411,9 @@ static bool performHttpOta(const String& firmwareUrl, WiFiClient& client) {
     return false;
   }
   if (!Update.end()) {
-    logError("❌ Update.end() failed");
+    // The chip checks the checksum and hash of what is in flash here, so this is
+    // where a bad write shows. The running firmware stays active.
+    logError(String("❌ Update.end() failed: ") + Update.errorString());
     return false;
   }
   if (!Update.isFinished()) {
@@ -415,6 +421,27 @@ static bool performHttpOta(const String& firmwareUrl, WiFiClient& client) {
     return false;
   }
   return true;
+}
+
+// Writing flash can leave bytes unwritten, seen on clocks with a weak supply.
+// Another attempt often gets it right.
+static const int FLASH_WRITE_ATTEMPTS = 3;
+
+static void logFlashWriteGaveUp(const char* what) {
+  logError(String("❌ ") + what + " could not be written correctly in " + FLASH_WRITE_ATTEMPTS +
+           " attempts. Check the charger and use a short USB cable, then try again");
+}
+
+static bool performHttpOta(const String& firmwareUrl, WiFiClient& client) {
+  for (int attempt = 1; attempt <= FLASH_WRITE_ATTEMPTS; ++attempt) {
+    if (attempt > 1) {
+      logWarn(String("🔁 Firmware update, attempt ") + attempt + "/" + FLASH_WRITE_ATTEMPTS);
+      delay(1000);
+    }
+    if (performHttpOtaOnce(firmwareUrl, client)) return true;
+  }
+  logFlashWriteGaveUp("Firmware");
+  return false;
 }
 
 static bool performFilesystemUpdate(const String& fsUrl, int expectedSize, WiFiClient& client) {
@@ -465,10 +492,111 @@ static bool performFilesystemUpdate(const String& fsUrl, int expectedSize, WiFiC
     return false;
   }
   if (!Update.end(true)) {
-    logError("❌ Filesystem Update.end() failed");
+    logError(String("❌ Filesystem Update.end() failed: ") + Update.errorString());
     return false;
   }
   return Update.isFinished();
+}
+
+// Reads the filesystem partition back and compares it with the hash in fs.json.
+// Only meaningful before the new image is mounted: littlefs writes to it.
+static bool filesystemMatches(size_t size, const String& sha256) {
+  const esp_partition_t* part =
+      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
+  if (!part || size == 0 || size > part->size) {
+    logError("❌ Filesystem check: no partition of the right size");
+    return false;
+  }
+  const size_t CHUNK = 4096;
+  std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[CHUNK]);
+  if (!buf) {
+    logError("❌ Filesystem check: out of memory");
+    return false;
+  }
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  bool ok = mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0) == 0 &&
+            mbedtls_md_starts(&ctx) == 0;
+  for (size_t pos = 0; ok && pos < size; pos += CHUNK) {
+    const size_t len = std::min(CHUNK, size - pos);
+    ok = esp_partition_read(part, pos, buf.get(), len) == ESP_OK &&
+         mbedtls_md_update(&ctx, buf.get(), len) == 0;
+    if (pos % (64 * CHUNK) == 0) delay(1);  // 3 MB: let the other tasks run
+  }
+  uint8_t digest[32] = {};
+  ok = ok && mbedtls_md_finish(&ctx, digest) == 0;
+  mbedtls_md_free(&ctx);
+  if (!ok) {
+    logError("❌ Filesystem check: reading back failed");
+    return false;
+  }
+  char hex[65];
+  for (int i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+  return sha256.equalsIgnoreCase(hex);
+}
+
+static const char* OTA_NVS_NAMESPACE = "wc_ota";
+static const char* NVS_FS_VERIFIED = "fs_ok_ver";
+static const char* NVS_FS_RETRIED = "fs_retry_ver";
+
+static String readOtaNvs(const char* key) {
+  Preferences prefs;
+  // Read-write: a read-only begin() logs an error while the namespace is new.
+  if (!prefs.begin(OTA_NVS_NAMESPACE, false)) return "";
+  const String v = prefs.isKey(key) ? prefs.getString(key, "") : String("");
+  prefs.end();
+  return v;
+}
+
+static bool writeOtaNvs(const char* key, const String& value) {
+  Preferences prefs;
+  if (!prefs.begin(OTA_NVS_NAMESPACE, false)) return false;
+  const bool ok = prefs.putString(key, value) == value.length();
+  prefs.end();
+  return ok && readOtaNvs(key) == value;
+}
+
+// Writes the filesystem, reads it back, and only then mounts and marks it.
+// Returns true when the new filesystem is verified and in use.
+static bool installFilesystem(const String& url, int size, const String& sha256,
+                              const String& version, WiFiClient& client) {
+  // The raw U_SPIFFS write replaces the littlefs partition underneath any live
+  // mount. Writing through that stale mount afterwards (the version marker, the
+  // log file sink) corrupted the fresh image and wedged littlefs on a field
+  // clock (2026-08-25). Quiesce first: silence the file sink, block remounts,
+  // unmount; then mount the new image fresh before anything touches it again.
+  logPauseFileSink();
+  g_fsMountBlocked = true;
+  FS_IMPL.end();
+  bool written = false;
+  for (int attempt = 1; attempt <= FLASH_WRITE_ATTEMPTS && !written; ++attempt) {
+    if (attempt > 1) {
+      logWarn(String("🔁 Filesystem update, attempt ") + attempt + "/" + FLASH_WRITE_ATTEMPTS);
+      delay(1000);
+    }
+    if (!performFilesystemUpdate(url, size, client)) continue;
+    written = sha256.isEmpty() || filesystemMatches((size_t)size, sha256);
+    if (!written) logError("❌ Filesystem in flash differs from the published one");
+  }
+  const bool mounted = FS_IMPL.begin(false);
+  g_fsMountBlocked = false;
+  logResumeFileSink();
+
+  if (!written) {
+    // No marker, so the next check tries again.
+    logFlashWriteGaveUp("Filesystem");
+    return false;
+  }
+  if (!mounted) {
+    logError("❌ Filesystem written but remount failed");
+    return false;
+  }
+  if (version.length()) {
+    writeFsImageVersion(version);
+    if (sha256.length()) writeOtaNvs(NVS_FS_VERIFIED, version);
+  }
+  logInfo(sha256.isEmpty() ? "✅ Filesystem updated" : "✅ Filesystem updated and verified");
+  return true;
 }
 
 #if SUPPORT_OTA_V2 == 0
@@ -825,39 +953,19 @@ static void checkForFirmwareUpdateV2() {
       } else if (fsUrl.isEmpty()) {
         logError("❌ FS manifest URL missing");
       } else {
-        const String currentFsVersion = readFsImageVersion();
-        if (!fsVersion.isEmpty() && fsVersion == currentFsVersion) {
+        const FsInstall need =
+            fsInstallNeeded(fsVersion, readFsImageVersion(), readOtaNvs(NVS_FS_VERIFIED),
+                            readOtaNvs(NVS_FS_RETRIED));
+        // Recorded before the write, and no write when it cannot be recorded:
+        // otherwise a clock with bad NVS would reinstall on every check.
+        if (need == FsInstall::UpToDate ||
+            (need == FsInstall::Unverified && !writeOtaNvs(NVS_FS_RETRIED, fsVersion))) {
           logInfo("✅ Filesystem already latest (" + fsVersion + ")");
         } else {
-          logInfo("⬇️ Updating filesystem (" + fsVersion + ")...");
-          // The raw U_SPIFFS write replaces the littlefs partition underneath
-          // any live mount. Writing through that stale mount afterwards (the
-          // version marker, the log file sink) corrupted the fresh image and
-          // wedged littlefs on a field clock (2026-08-25). Quiesce first:
-          // silence the file sink, block remounts, unmount; then mount the
-          // new image fresh before anything touches it again.
-          logPauseFileSink();
-          g_fsMountBlocked = true;
-          FS_IMPL.end();
-          const bool fsWritten = performFilesystemUpdate(fsUrl, fsSize, *client);
-          const bool fsMounted = FS_IMPL.begin(false);
-          g_fsMountBlocked = false;
-          logResumeFileSink();
-          if (fsWritten) {
-            fsUpdated = true;
-            if (fsMounted) {
-              if (fsVersion.length()) {
-                writeFsImageVersion(fsVersion);
-              }
-              logInfo("✅ Filesystem updated");
-            } else {
-              // Marker stays unwritten on purpose: the next check retries the
-              // fs, and boot mounts format-on-fail as the last resort.
-              logError("❌ Filesystem written but remount failed");
-            }
-          } else {
-            logError(String("❌ Filesystem update failed") + (fsMounted ? "" : " (remount failed too)"));
-          }
+          logInfo(String(need == FsInstall::Unverified ? "⬇️ Filesystem was never verified, installing again ("
+                                                       : "⬇️ Updating filesystem (") +
+                  fsVersion + ")...");
+          fsUpdated = installFilesystem(fsUrl, fsSize, fsDoc["sha256"] | "", fsVersion, *client);
         }
       }
     }
@@ -1000,7 +1108,7 @@ bool installProductFirmware(const String& productId, const String& channel) {
     }
     BOOT_EMIT_PROGRESS(0, (size_t)fsSize);
     logInfo(String("⬇️ Bootstrap: downloading fs (") + fsVersion + ", " + String(fsSize) + " bytes)…");
-    if (!performFilesystemUpdate(fsUrl, fsSize, *client)) {
+    if (!installFilesystem(fsUrl, fsSize, fsDoc["sha256"] | "", fsVersion, *client)) {
       logError("❌ Bootstrap: fs update failed");
       return false;
     }
@@ -1009,7 +1117,6 @@ bool installProductFirmware(const String& productId, const String& channel) {
     // 100% emit so the UI's progress bar visibly fills before we move on
     // to the firmware phase.
     BOOT_EMIT_PROGRESS((size_t)fsSize, (size_t)fsSize);
-    if (fsVersion.length()) writeFsImageVersion(fsVersion);
     logInfo("✅ Bootstrap: fs updated");
   }
 
