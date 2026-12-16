@@ -130,10 +130,11 @@ public:
 
 private:
     void markDirty() {
-        if (!dirty_) {
-            dirty_ = true;
-            lastFlush_ = millis();  // Track when change occurred
-        }
+        // Restart the delay on every change: the write lands once, after the last
+        // one, and well after the LED fade (400 ms) is over. Counting from the
+        // first change put it in the middle of the next colour change.
+        dirty_ = true;
+        lastFlush_ = millis();
     }
 
     uint8_t red_ = 0, green_ = 0, blue_ = 0, white_ = 255;
