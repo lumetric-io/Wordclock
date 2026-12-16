@@ -1,7 +1,7 @@
 #pragma once
 
 #define PRODUCT_ID "wordclock-legacy-nl-v4"
-#define FIRMWARE_VERSION "legacy-nl-v4-26.8.27"
+#define FIRMWARE_VERSION "legacy-nl-v4-26.12.16-dev.1"
 #define UI_VERSION "ui-legacy-nl-v4-26.8.27"
 #define PRODUCT_VARIANT_LEGACY 1
 #define SETUP_ASSUME_DONE_IF_LEGACY_CONFIG 1
