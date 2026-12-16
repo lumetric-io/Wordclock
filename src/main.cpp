@@ -51,6 +51,7 @@ void setup() {
   
   // Clear LEDs immediately to prevent garbage flash during boot
   earlyLedClear();
+  initLedPowerLimit();  // before anything lights up, the Wi-Fi portal indicator included
   
   delay(MDNS_START_DELAY_MS);
   initLogSettings();
@@ -91,6 +92,7 @@ void setup() {
     logDebug("LittleFS loaded successfully.");
     logEnableFileSink();
   }
+  logLedPowerLimit();
 
   bool wifiConnected = isWiFiConnected();
   runtimeInitOnSetup(wifiConnected, server);
