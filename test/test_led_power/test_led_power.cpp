@@ -130,7 +130,8 @@ TEST(LedPower, BudgetBelowIdleGivesBlack) {
 
 TEST(LedPowerGuard, EachBrownoutLowersTheLimitToTheFloor) {
   uint16_t ma = 0;
-  const uint16_t expected[] = {1333, 888, 592, 400, 400};
+  const uint16_t expected[] = {1800, 1620, 1458, 1312, 1180, 1062, 955, 859, 773,
+                               695,  625,  562,  505,  454,  408,  400, 400};
   for (uint16_t want : expected) {
     ma = ledPowerLimitForBoot(2000, ma, LedPowerBoot::Brownout);
     EXPECT_EQ(want, ma);
