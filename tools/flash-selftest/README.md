@@ -58,4 +58,5 @@ re-flash the filesystem afterwards. The upload replaces app0, and the slot test
 leaves the other app slot without a usable firmware.
 
 The browser flasher waits two minutes for `RESULT`. Keep the whole test well
-under that.
+under that: on a good chip it took 44 s from reset to verdict, 34 s of which is
+`SLOT` (2026-12-16, Macronix flash).
