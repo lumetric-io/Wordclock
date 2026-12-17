@@ -50,8 +50,6 @@
 
 // References to global variables
 extern WebServer server;
-extern String logBuffer[];
-extern int logIndex;
 extern bool clockEnabled;
 extern bool g_wifiHadCredentialsAtBoot;
 
@@ -732,18 +730,7 @@ void setupWebRoutes() {
       logWarn("[API] /log: Auth failed");
       return;
     }
-    String logContent = "";
-    int i = logIndex;
-    int lineCount = 0;
-    for (int count = 0; count < LOG_BUFFER_SIZE; count++) {
-      String line = logBuffer[i];
-      if (line.length() > 0) {
-        logContent += line + "\n";
-        lineCount++;
-      }
-      i = (i + 1) % LOG_BUFFER_SIZE;
-    }
-    server.send(200, "text/plain", logContent);
+    server.send(200, "text/plain", logRecentLines());
   });
 
   server.on("/api/logs", HTTP_GET, []() {

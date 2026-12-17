@@ -28,6 +28,10 @@ String logLatestFilePath() {
 
 void logRewriteUnsynced() {}
 
+String logRecentLines() {
+  return String();
+}
+
 bool logSinkHealthy() {
   return true;
 }
@@ -46,14 +50,33 @@ uint32_t logBytesOnDisk() {
 #include <time.h>
 #include <stdlib.h>
 #include <vector>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include "fs_compat.h"
 #include "log_sink_health.h"
 #include "log_retention.h"
 
 LogLevel LOG_LEVEL = DEFAULT_LOG_LEVEL;
 
-String logBuffer[LOG_BUFFER_SIZE];
-int logIndex = 0;
+static String logBuffer[LOG_BUFFER_SIZE];
+static int logIndex = 0;
+
+// The update task logs while the main loop does. Two tasks in one File handle
+// ended in an assert inside littlefs, and so in a restart halfway through an
+// update (2026-12-17). Recursive, because the functions below call each other.
+class LogLock {
+ public:
+  LogLock() { xSemaphoreTakeRecursive(handle(), portMAX_DELAY); }
+  ~LogLock() { xSemaphoreGiveRecursive(handle()); }
+  LogLock(const LogLock&) = delete;
+  LogLock& operator=(const LogLock&) = delete;
+
+ private:
+  static SemaphoreHandle_t handle() {
+    static SemaphoreHandle_t h = xSemaphoreCreateRecursiveMutex();
+    return h;
+  }
+};
 
 // Whether the sink is SUPPOSED to be running, which is a different question
 // from whether it is working. This one is set once by logEnableFileSink() and
@@ -221,6 +244,7 @@ void log(String msg, int level) {
   //   telnetClient.print(msg);
   // }
 
+  LogLock lock;
   String line = makeLogPrefix(level) + msg;
 #ifdef ENABLE_DEBUG_LOGGING
   Serial.print(line);
@@ -254,6 +278,17 @@ void log(String msg, int level) {
 
 void logln(String msg, int level) {
   log(msg + "\n", level);
+}
+
+String logRecentLines() {
+  LogLock lock;
+  String out;
+  int i = logIndex;
+  for (int count = 0; count < LOG_BUFFER_SIZE; count++) {
+    if (logBuffer[i].length() > 0) out += logBuffer[i] + "\n";
+    i = (i + 1) % LOG_BUFFER_SIZE;
+  }
+  return out;
 }
 
 void setLogLevel(LogLevel level) {
@@ -316,6 +351,7 @@ static void wipeLogsDirectory() {
 }
 
 void logEnableFileSink() {
+  LogLock lock;
   if (LOG_DELETE_ON_BOOT) {
     wipeLogsDirectory();
 #ifdef ENABLE_DEBUG_LOGGING
@@ -386,12 +422,12 @@ uint32_t logBytesOnDisk() {
 }
 
 void logCloseFile() {
+  LogLock lock;
   closeLogFile();
 }
 
 void logPauseFileSink() {
-  // Flag first, then close: a line logged from another task between the two
-  // must not reopen the file.
+  LogLock lock;
   fileSinkPaused = true;
   closeLogFile();
 }
@@ -401,6 +437,7 @@ void logResumeFileSink() {
 }
 
 void logFlushFile() {
+  LogLock lock;
   if (logFile) {
     logFile.flush();
     lastFlushMs = millis();
@@ -408,6 +445,7 @@ void logFlushFile() {
 }
 
 String logLatestFilePath() {
+  LogLock lock;
   ensureLogFile();
   if (!FS_IMPL.exists("/logs")) return "";
   File dir = FS_IMPL.open("/logs");
@@ -437,6 +475,8 @@ void logRewriteUnsynced() {
   // Only run if time is valid and the unsynced log exists
   if (now < 1640995200) return;
   if (!FS_IMPL.exists(UNSYNCED)) return;
+
+  LogLock lock;
 
   // The sink may still have this very file open, and an open file cannot be
   // removed. The next log line opens the dated file.
