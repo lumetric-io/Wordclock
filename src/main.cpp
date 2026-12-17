@@ -5,6 +5,7 @@
 #include "time_sync.h"
 #include "wordclock_system_init.h"
 #include "runtime_services.h"
+#include "ota_updater.h"
 #include "device_commands.h"
 
 // Wordclock hoofdprogramma
@@ -58,6 +59,8 @@ void setup() {
 
   // IMPORTANT: Migrate settings before initializing them
   SettingsMigration::migrateIfNeeded();
+
+  finishStagedFilesystem();  // before Wi-Fi draws current and before LittleFS is mounted
 
   initBleProvisioning();
   initNetwork();              // WiFiManager (WiFi-instellingen en verbinding)

@@ -23,7 +23,8 @@ String getUiVersion() {
   return UI_VERSION;
 }
 
-void checkForFirmwareUpdate() {}
+void checkForFirmwareUpdate(bool) {}
+void finishStagedFilesystem() {}
 void updateQuietBegin() {}
 void updateQuietEnd() {}
 
@@ -46,12 +47,16 @@ void syncUiFilesFromConfiguredVersion() {}
 #include <ArduinoJson.h>
 #include <Update.h>
 #include <Preferences.h>
+#include <esp_ota_ops.h>
 #include <esp_partition.h>
+#include <hal/wdt_hal.h>
+#include <soc/rtc.h>
 #include <mbedtls/md.h>
 #include <vector>
 #include <algorithm>
 #include <cstring>
 #include <cctype>
+#include <functional>
 #include "fs_install_check.h"
 #include "update_policy.h"
 #include "log.h"
@@ -59,6 +64,9 @@ void syncUiFilesFromConfiguredVersion() {}
 #include "display_settings.h"
 #include "grid_layout.h"
 #include "system_utils.h"
+#ifndef WORDCLOCK_BOOTSTRAP
+#include "network.h"
+#endif
 
 static const char* FS_IMAGE_VERSION_FILE = "/.fs_image_version";
 
@@ -385,8 +393,43 @@ static void setUpdateTxPower(int quarterDbm) {
   WiFi.setTxPower((wifi_power_t)std::min(quarterDbm, (int)g_quietSavedPower));
 }
 
+// Emergency brake: the RTC watchdog resets the whole chip when an update makes no
+// progress. It runs on its own clock, so it also works when both cores or the
+// flash are stuck, and nobody has to pull the plug.
+static const uint32_t UPDATE_BRAKE_MS = 120000;
+static wdt_hal_context_t g_brake;
+
+static void brakeStart() {
+  wdt_hal_init(&g_brake, WDT_RWDT, 0, false);
+  const uint32_t ticks = (uint32_t)((uint64_t)UPDATE_BRAKE_MS * rtc_clk_slow_freq_get_hz() / 1000);
+  wdt_hal_write_protect_disable(&g_brake);
+  wdt_hal_config_stage(&g_brake, WDT_STAGE0, ticks, WDT_STAGE_ACTION_RESET_RTC);
+  wdt_hal_enable(&g_brake);
+  wdt_hal_write_protect_enable(&g_brake);
+}
+
+static void brakeFeed() {
+  if (g_quietDepth == 0) return;
+  wdt_hal_write_protect_disable(&g_brake);
+  wdt_hal_feed(&g_brake);
+  wdt_hal_write_protect_enable(&g_brake);
+}
+
+static void brakeStop() {
+  wdt_hal_write_protect_disable(&g_brake);
+  wdt_hal_disable(&g_brake);
+  wdt_hal_write_protect_enable(&g_brake);
+}
+
+static void flashProgress(size_t done, size_t total) {
+  BOOT_EMIT_PROGRESS(done, total);
+  brakeFeed();
+  delay(1);
+}
+
 void updateQuietBegin() {
   if (g_quietDepth++ > 0) return;
+  brakeStart();
 #ifndef WORDCLOCK_BOOTSTRAP
   setLedsSuspended(true);
 #endif
@@ -395,14 +438,12 @@ void updateQuietBegin() {
   // Runs after every 4 kB. The update task never blocks while the download is
   // faster than the flash, which starves the idle task, and on core 0 that
   // trips the 5 s watchdog halfway through the write.
-  Update.onProgress([](size_t done, size_t total) {
-    BOOT_EMIT_PROGRESS(done, total);
-    delay(1);
-  });
+  Update.onProgress(flashProgress);
 }
 
 void updateQuietEnd() {
   if (g_quietDepth == 0 || --g_quietDepth > 0) return;
+  brakeStop();
   WiFi.setTxPower(g_quietSavedPower);
 #ifndef WORDCLOCK_BOOTSTRAP
   setLedsSuspended(false);
@@ -415,10 +456,10 @@ struct UpdateQuiet {
 };
 
 // Between attempts: the link may have dropped, on a lower power in particular.
-static void waitForWifi(uint32_t timeoutMs) {
+static void waitForWifi(uint32_t timeoutMs, bool reconnect = true) {
   const uint32_t start = millis();
   // The main loop may be the one waiting here, so nobody else reconnects.
-  if (WiFi.status() != WL_CONNECTED) WiFi.reconnect();
+  if (reconnect && WiFi.status() != WL_CONNECTED) WiFi.reconnect();
   while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) delay(100);
 }
 
@@ -426,20 +467,28 @@ static void waitForWifi(uint32_t timeoutMs) {
 // each wait out the 15 s stream timeout: 75 minutes with the LEDs off. Seen as a
 // clock that stayed dark and off the network after an update (2026-12-17).
 static const uint32_t DOWNLOAD_STALL_MS = 20000;
+static const uint32_t DOWNLOAD_MAX_MS = 300000;
 
-static size_t downloadToFlash(WiFiClient& stream, size_t total) {
+using ImageSink = std::function<size_t(uint8_t*, size_t)>;
+
+static size_t downloadTo(WiFiClient& stream, size_t total, const ImageSink& sink) {
   std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[4096]);
   if (!buf) {
     logError("❌ Update: out of memory");
     return 0;
   }
   size_t done = 0;
-  uint32_t lastData = millis();
+  const uint32_t start = millis();
+  uint32_t lastData = start;
   while (done < total) {
+    if (millis() - start > DOWNLOAD_MAX_MS) {
+      logWarn("📶 Download too slow, stopped");
+      break;
+    }
     const int avail = stream.available();
     const int got = avail > 0 ? stream.read(buf.get(), std::min({(size_t)avail, (size_t)4096, total - done})) : 0;
     if (got > 0) {
-      const size_t put = Update.write(buf.get(), got);
+      const size_t put = sink(buf.get(), got);
       done += put;
       if (put != (size_t)got) break;
       lastData = millis();
@@ -458,8 +507,9 @@ static size_t downloadToFlash(WiFiClient& stream, size_t total) {
   return done;
 }
 
-static FlashAttempt performHttpOtaOnce(const String& firmwareUrl, WiFiClient& client) {
-  HTTPClient http;
+// Opens an image for download. Returns its size, or 0 after logging why not.
+static int openImage(HTTPClient& http, WiFiClient& client, const String& url, int expectedSize, const char* what) {
+  brakeFeed();
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setTimeout(15000);
 #if SUPPORT_OTA_V2 && OTA2_NO_CACHE_HEADERS
@@ -467,23 +517,29 @@ static FlashAttempt performHttpOtaOnce(const String& firmwareUrl, WiFiClient& cl
   http.addHeader("Pragma", "no-cache");
   http.addHeader("Expires", "0");
 #endif
-  if (!http.begin(client, firmwareUrl)) {
-    logError("❌ http.begin failed");
-    return FlashAttempt::DownloadFailed;
+  if (!http.begin(client, url)) {
+    logError(String("❌ ") + what + ": http.begin failed");
+    return 0;
   }
-  int code = http.GET();
+  const int code = http.GET();
+  const int length = code == 200 ? http.getSize() : 0;
   if (code != 200) {
-    logError("❌ Firmware download failed: HTTP " + String(code));
-    http.end();
-    return FlashAttempt::DownloadFailed;
+    logError(String("❌ ") + what + " download failed: HTTP " + code);
+  } else if (length <= 0 || (expectedSize > 0 && length != expectedSize)) {
+    logError(String("❌ ") + what + " has the wrong size: " + length + "/" + expectedSize);
+  } else {
+    return length;
   }
+  http.end();
+  return 0;
+}
 
-  int contentLength = http.getSize();
-  if (contentLength <= 0) {
-    logError("❌ Invalid firmware size");
-    http.end();
-    return FlashAttempt::DownloadFailed;
-  }
+static size_t writeToUpdate(uint8_t* data, size_t len) { return Update.write(data, len); }
+
+static FlashAttempt performHttpOtaOnce(const String& firmwareUrl, WiFiClient& client) {
+  HTTPClient http;
+  const int contentLength = openImage(http, client, firmwareUrl, 0, "Firmware");
+  if (contentLength == 0) return FlashAttempt::DownloadFailed;
 
   if (!Update.begin(contentLength)) {
     logError("❌ Update.begin() failed");
@@ -491,8 +547,7 @@ static FlashAttempt performHttpOtaOnce(const String& firmwareUrl, WiFiClient& cl
     return FlashAttempt::WriteFailed;
   }
 
-  WiFiClient& stream = http.getStream();
-  size_t written = downloadToFlash(stream, contentLength);
+  const size_t written = downloadTo(http.getStream(), contentLength, writeToUpdate);
   http.end();
 
   // Read before abort() replaces it.
@@ -529,7 +584,10 @@ static void logUpdateGaveUp(const char* what, FlashAttempt last) {
            " attempts. Check the charger and use a short USB cable, then try again");
 }
 
+static void clearStageNote();
+
 static bool performHttpOta(const String& firmwareUrl, WiFiClient& client) {
+  clearStageNote();  // the firmware goes to the slot a staged filesystem sits in
   UpdateQuiet quiet;
   int txPower = UPDATE_TX_POWER_START;
   FlashAttempt last = FlashAttempt::Ok;
@@ -548,98 +606,46 @@ static bool performHttpOta(const String& firmwareUrl, WiFiClient& client) {
   return false;
 }
 
-static FlashAttempt performFilesystemUpdate(const String& fsUrl, int expectedSize, WiFiClient& client) {
-  HTTPClient http;
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.setTimeout(15000);
-#if SUPPORT_OTA_V2 && OTA2_NO_CACHE_HEADERS
-  http.addHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-  http.addHeader("Pragma", "no-cache");
-  http.addHeader("Expires", "0");
-#endif
-  if (!http.begin(client, fsUrl)) {
-    logError("❌ http.begin failed for filesystem update");
-    return FlashAttempt::DownloadFailed;
-  }
-  int code = http.GET();
-  if (code != 200) {
-    logError("❌ Filesystem download failed: HTTP " + String(code));
-    http.end();
-    return FlashAttempt::DownloadFailed;
-  }
-
-  int contentLength = http.getSize();
-  if (expectedSize > 0 && contentLength != expectedSize) {
-    logError("❌ Filesystem size mismatch: " + String(contentLength) + "/" + String(expectedSize));
-    http.end();
-    return FlashAttempt::DownloadFailed;
-  }
-  if (contentLength <= 0) {
-    logError("❌ Invalid filesystem size");
-    http.end();
-    return FlashAttempt::DownloadFailed;
-  }
-
-  if (!Update.begin(contentLength, U_SPIFFS)) {
-    logError("❌ Update.begin(U_SPIFFS) failed");
-    http.end();
-    return FlashAttempt::WriteFailed;
-  }
-
-  WiFiClient& stream = http.getStream();
-  size_t written = downloadToFlash(stream, contentLength);
-  http.end();
-
-  // Read before abort() replaces it.
-  const uint8_t err = Update.getError();
-  const bool writeError = err == UPDATE_ERROR_WRITE || err == UPDATE_ERROR_ERASE;
-  if (written != (size_t)contentLength) {
-    logError("❌ Filesystem write incomplete: " + String(written) + "/" + String(contentLength));
-    Update.abort();
-    return writeError ? FlashAttempt::WriteFailed : FlashAttempt::DownloadFailed;
-  }
-  if (!Update.end(true)) {
-    logError(String("❌ Filesystem Update.end() failed: ") + Update.errorString());
-    return FlashAttempt::WriteFailed;
-  }
-  return Update.isFinished() ? FlashAttempt::Ok : FlashAttempt::WriteFailed;
+static const esp_partition_t* filesystemPartition() {
+  return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
 }
 
-// Reads the filesystem partition back and compares it with the hash in fs.json.
-// Only meaningful before the new image is mounted: littlefs writes to it.
-static bool filesystemMatches(size_t size, const String& sha256) {
-  const esp_partition_t* part =
-      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
-  if (!part || size == 0 || size > part->size) {
-    logError("❌ Filesystem check: no partition of the right size");
-    return false;
+struct Sha256 {
+  mbedtls_md_context_t ctx;
+  bool ok;
+  Sha256() {
+    mbedtls_md_init(&ctx);
+    ok = mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0) == 0 && mbedtls_md_starts(&ctx) == 0;
   }
+  ~Sha256() { mbedtls_md_free(&ctx); }
+  void add(const uint8_t* data, size_t len) { ok = ok && mbedtls_md_update(&ctx, data, len) == 0; }
+  // Empty when anything went wrong.
+  String hex() {
+    uint8_t digest[32] = {};
+    if (!ok || mbedtls_md_finish(&ctx, digest) != 0) return "";
+    char out[65];
+    for (int i = 0; i < 32; ++i) snprintf(out + i * 2, 3, "%02x", digest[i]);
+    return out;
+  }
+};
+
+// Reads a partition back and compares it with a hash. For the filesystem this is
+// only meaningful before the new image is mounted: littlefs writes to it.
+static bool partitionMatches(const esp_partition_t* part, size_t size, const String& sha256) {
   const size_t CHUNK = 4096;
   std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[CHUNK]);
-  if (!buf) {
-    logError("❌ Filesystem check: out of memory");
-    return false;
-  }
-  mbedtls_md_context_t ctx;
-  mbedtls_md_init(&ctx);
-  bool ok = mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0) == 0 &&
-            mbedtls_md_starts(&ctx) == 0;
-  for (size_t pos = 0; ok && pos < size; pos += CHUNK) {
+  if (!part || !buf || size == 0 || size > part->size || sha256.isEmpty()) return false;
+  Sha256 sha;
+  for (size_t pos = 0; sha.ok && pos < size; pos += CHUNK) {
     const size_t len = std::min(CHUNK, size - pos);
-    ok = esp_partition_read(part, pos, buf.get(), len) == ESP_OK &&
-         mbedtls_md_update(&ctx, buf.get(), len) == 0;
-    if (pos % (64 * CHUNK) == 0) delay(1);  // 3 MB: let the other tasks run
+    sha.ok = esp_partition_read(part, pos, buf.get(), len) == ESP_OK;
+    sha.add(buf.get(), len);
+    if (pos % (64 * CHUNK) == 0) {  // 3 MB: let the other tasks run
+      brakeFeed();
+      delay(1);
+    }
   }
-  uint8_t digest[32] = {};
-  ok = ok && mbedtls_md_finish(&ctx, digest) == 0;
-  mbedtls_md_free(&ctx);
-  if (!ok) {
-    logError("❌ Filesystem check: reading back failed");
-    return false;
-  }
-  char hex[65];
-  for (int i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", digest[i]);
-  return sha256.equalsIgnoreCase(hex);
+  return sha256.equalsIgnoreCase(sha.hex());
 }
 
 static const char* OTA_NVS_NAMESPACE = "wc_ota";
@@ -663,49 +669,275 @@ static bool writeOtaNvs(const char* key, const String& value) {
   return ok && readOtaNvs(key) == value;
 }
 
+static void removeOtaNvs(const char* key) {
+  Preferences prefs;
+  if (!prefs.begin(OTA_NVS_NAMESPACE, false)) return;
+  if (prefs.isKey(key)) prefs.remove(key);
+  prefs.end();
+}
+
+#ifdef WORDCLOCK_BOOTSTRAP
+
+// Bootstrap has nothing to lose in the filesystem and its page follows the
+// install over Wi-Fi, so it writes straight into place.
+static void clearStageNote() {}
+
+static FlashAttempt performFilesystemUpdate(const String& fsUrl, int expectedSize, WiFiClient& client) {
+  HTTPClient http;
+  const int contentLength = openImage(http, client, fsUrl, expectedSize, "Filesystem");
+  if (contentLength == 0) return FlashAttempt::DownloadFailed;
+
+  if (!Update.begin(contentLength, U_SPIFFS)) {
+    logError("❌ Update.begin(U_SPIFFS) failed");
+    http.end();
+    return FlashAttempt::WriteFailed;
+  }
+  const size_t written = downloadTo(http.getStream(), contentLength, writeToUpdate);
+  http.end();
+
+  // Read before abort() replaces it.
+  const uint8_t err = Update.getError();
+  const bool writeError = err == UPDATE_ERROR_WRITE || err == UPDATE_ERROR_ERASE;
+  if (written != (size_t)contentLength) {
+    logError("❌ Filesystem write incomplete: " + String(written) + "/" + String(contentLength));
+    Update.abort();
+    return writeError ? FlashAttempt::WriteFailed : FlashAttempt::DownloadFailed;
+  }
+  if (!Update.end(true)) {
+    logError(String("❌ Filesystem Update.end() failed: ") + Update.errorString());
+    return FlashAttempt::WriteFailed;
+  }
+  return Update.isFinished() ? FlashAttempt::Ok : FlashAttempt::WriteFailed;
+}
+
+static bool putFilesystem(const String& url, int size, const String& sha256, const String&, WiFiClient& client) {
+  FS_IMPL.end();
+  UpdateQuiet quiet;
+  int txPower = UPDATE_TX_POWER_START;
+  FlashAttempt last = FlashAttempt::Ok;
+  for (int attempt = 1; attempt <= FLASH_WRITE_ATTEMPTS; ++attempt) {
+    if (attempt > 1) {
+      logWarn(String("🔁 Filesystem update, attempt ") + attempt + "/" + FLASH_WRITE_ATTEMPTS);
+      txPower = nextUpdateTxPower(txPower, last);
+      setUpdateTxPower(txPower);
+      delay(1000);
+      waitForWifi(30000);
+    }
+    last = performFilesystemUpdate(url, size, client);
+    if (last != FlashAttempt::Ok) continue;
+    if (sha256.isEmpty() || partitionMatches(filesystemPartition(), size, sha256)) return true;
+    last = FlashAttempt::WriteFailed;
+    logError("❌ Filesystem in flash differs from the published one");
+  }
+  logUpdateGaveUp("Filesystem", last);
+  return false;
+}
+
+#else
+
+// A new filesystem first goes to the app slot that is not running (4 MB, the
+// image is 3 MB) and is checked there. Until that is done the pages in use are
+// not touched, so a lost connection costs nothing. Only then is it copied into
+// place, with Wi-Fi off. The note in NVS lets the next boot finish a copy that
+// was interrupted, without downloading again.
+static const char* NVS_STAGE_SHA = "st_sha";
+static const char* NVS_STAGE_VERSION = "st_ver";
+static const char* NVS_STAGE_SIZE = "st_size";
+static const char* NVS_STAGE_TRIES = "st_try";
+
+static void clearStageNote() { removeOtaNvs(NVS_STAGE_SHA); }
+
+// The hash goes last: without it there is no note.
+static bool writeStageNote(const String& version, size_t size, const String& sha256) {
+  clearStageNote();
+  return writeOtaNvs(NVS_STAGE_VERSION, version) && writeOtaNvs(NVS_STAGE_SIZE, String(size)) &&
+         writeOtaNvs(NVS_STAGE_TRIES, "0") && writeOtaNvs(NVS_STAGE_SHA, sha256);
+}
+
+static FlashAttempt stageFilesystemOnce(const String& url, int expectedSize, const String& expectedSha,
+                                        const esp_partition_t* slot, String& stagedSha, WiFiClient& client) {
+  std::unique_ptr<uint8_t[]> page(new (std::nothrow) uint8_t[SPI_FLASH_SEC_SIZE]);
+  if (!page) {
+    logError("❌ Update: out of memory");
+    return FlashAttempt::WriteFailed;
+  }
+  HTTPClient http;
+  const int size = openImage(http, client, url, expectedSize, "Filesystem");
+  if (size == 0) return FlashAttempt::DownloadFailed;
+
+  Sha256 sha;
+  size_t pos = 0, fill = 0;
+  bool writeError = false;
+  const size_t got = downloadTo(http.getStream(), size, [&](uint8_t* data, size_t len) -> size_t {
+    sha.add(data, len);
+    for (size_t used = 0; used < len;) {
+      const size_t n = std::min(len - used, (size_t)SPI_FLASH_SEC_SIZE - fill);
+      memcpy(page.get() + fill, data + used, n);
+      fill += n;
+      used += n;
+      if (fill < SPI_FLASH_SEC_SIZE && pos + fill < (size_t)size) continue;
+      if ((pos % SPI_FLASH_BLOCK_SIZE == 0 &&
+           esp_partition_erase_range(slot, pos, SPI_FLASH_BLOCK_SIZE) != ESP_OK) ||
+          esp_partition_write(slot, pos, page.get(), fill) != ESP_OK) {
+        writeError = true;
+        return 0;
+      }
+      pos += fill;
+      fill = 0;
+      flashProgress(pos, size);
+    }
+    return len;
+  });
+  http.end();
+
+  if (got != (size_t)size) {
+    logError("❌ Filesystem download incomplete: " + String(got) + "/" + String(size));
+    return writeError ? FlashAttempt::WriteFailed : FlashAttempt::DownloadFailed;
+  }
+  stagedSha = sha.hex();
+  if (expectedSha.length() && !expectedSha.equalsIgnoreCase(stagedSha)) {
+    logError("❌ Filesystem download differs from the published one");
+    return FlashAttempt::DownloadFailed;
+  }
+  if (!partitionMatches(slot, size, stagedSha)) {
+    logError("❌ Filesystem was not stored correctly");
+    return FlashAttempt::WriteFailed;
+  }
+  return FlashAttempt::Ok;
+}
+
+static bool copyStagedOnce(const esp_partition_t* slot, const esp_partition_t* fs, size_t size, const String& sha256) {
+  const size_t CHUNK = SPI_FLASH_SEC_SIZE;
+  std::unique_ptr<uint8_t[]> from(new (std::nothrow) uint8_t[CHUNK]);
+  std::unique_ptr<uint8_t[]> have(new (std::nothrow) uint8_t[CHUNK]);
+  if (!from || !have) return false;
+  for (size_t block = 0; block < size; block += SPI_FLASH_BLOCK_SIZE) {
+    const size_t end = std::min(size, block + SPI_FLASH_BLOCK_SIZE);
+    // Blocks that are right already stay as they are: after an interruption, or
+    // on another attempt, only the rest is written.
+    bool same = true;
+    for (size_t pos = block; same && pos < end; pos += CHUNK) {
+      const size_t len = std::min(CHUNK, end - pos);
+      if (esp_partition_read(slot, pos, from.get(), len) != ESP_OK ||
+          esp_partition_read(fs, pos, have.get(), len) != ESP_OK) {
+        return false;
+      }
+      same = memcmp(from.get(), have.get(), len) == 0;
+    }
+    if (!same) {
+      if (esp_partition_erase_range(fs, block, SPI_FLASH_BLOCK_SIZE) != ESP_OK) return false;
+      for (size_t pos = block; pos < end; pos += CHUNK) {
+        const size_t len = std::min(CHUNK, end - pos);
+        if (esp_partition_read(slot, pos, from.get(), len) != ESP_OK ||
+            esp_partition_write(fs, pos, from.get(), len) != ESP_OK) {
+          return false;
+        }
+        flashProgress(pos + len, size);
+      }
+    }
+    brakeFeed();
+    delay(1);
+  }
+  return partitionMatches(fs, size, sha256);
+}
+
+static bool copyStaged(const esp_partition_t* slot, size_t size, const String& sha256) {
+  for (int attempt = 1; attempt <= FLASH_WRITE_ATTEMPTS; ++attempt) {
+    if (attempt > 1) logWarn(String("🔁 Filesystem copy, attempt ") + attempt + "/" + FLASH_WRITE_ATTEMPTS);
+    if (copyStagedOnce(slot, filesystemPartition(), size, sha256)) return true;
+  }
+  return false;
+}
+
+// Downloads and checks the image, then copies it. False leaves either the old
+// filesystem in use, or a note for the next boot.
+static bool putFilesystem(const String& url, int size, const String& sha256, const String& version,
+                          WiFiClient& client) {
+  const esp_partition_t* slot = esp_ota_get_next_update_partition(nullptr);
+  const esp_partition_t* fs = filesystemPartition();
+  if (!slot || !fs || size <= 0 || (size_t)size > slot->size || (size_t)size > fs->size) {
+    logError("❌ Filesystem does not fit: " + String(size));
+    return false;
+  }
+  UpdateQuiet quiet;
+  clearStageNote();
+  String stagedSha;
+  int txPower = UPDATE_TX_POWER_START;
+  FlashAttempt last = FlashAttempt::WriteFailed;
+  for (int attempt = 1; attempt <= FLASH_WRITE_ATTEMPTS; ++attempt) {
+    if (attempt > 1) {
+      logWarn(String("🔁 Filesystem update, attempt ") + attempt + "/" + FLASH_WRITE_ATTEMPTS);
+      txPower = nextUpdateTxPower(txPower, last);
+      setUpdateTxPower(txPower);
+      delay(1000);
+      waitForWifi(30000);
+    }
+    last = stageFilesystemOnce(url, size, sha256, slot, stagedSha, client);
+    if (last == FlashAttempt::Ok) break;
+  }
+  if (last != FlashAttempt::Ok) {
+    logUpdateGaveUp("Filesystem", last);
+    logInfo("ℹ️ The current web pages stay in use");
+    return false;
+  }
+  if (!writeStageNote(version, size, stagedSha)) logWarn("⚠️ Could not note the staged filesystem");
+  logInfo("📦 Filesystem downloaded and checked, copying it into place");
+
+  // From here the old filesystem is gone.
+  logPauseFileSink();
+  g_fsMountBlocked = true;
+  FS_IMPL.end();
+  client.stop();
+  pauseWifiForUpdate();
+  const bool copied = copyStaged(slot, size, stagedSha);
+  resumeWifiAfterUpdate();
+  waitForWifi(30000, false);
+  if (!copied) logUpdateGaveUp("Filesystem", FlashAttempt::WriteFailed);
+  return copied;
+}
+
+void finishStagedFilesystem() {
+  const String sha256 = readOtaNvs(NVS_STAGE_SHA);
+  if (sha256.isEmpty()) return;
+  const String version = readOtaNvs(NVS_STAGE_VERSION);
+  const size_t size = readOtaNvs(NVS_STAGE_SIZE).toInt();
+  const int tries = readOtaNvs(NVS_STAGE_TRIES).toInt();
+  const esp_partition_t* slot = esp_ota_get_next_update_partition(nullptr);
+  UpdateQuiet quiet;
+  // Counted before the copy, so a copy that keeps crashing ends as well.
+  if (tries >= MAX_INTERRUPTED_UPDATES || !writeOtaNvs(NVS_STAGE_TRIES, String(tries + 1)) ||
+      !partitionMatches(slot, size, sha256)) {
+    logWarn("⚠️ Staged filesystem cannot be used, it will be downloaded again");
+    clearStageNote();
+    return;
+  }
+  logWarn("📦 Finishing the filesystem update that was interrupted");
+  if (!copyStaged(slot, size, sha256)) return;
+  if (FS_IMPL.begin(false) && version.length()) {
+    writeFsImageVersion(version);
+    writeOtaNvs(NVS_FS_VERIFIED, version);
+  }
+  clearStageNote();
+  logInfo("✅ Filesystem updated and verified");
+}
+
+#endif
+
 // Writes the filesystem, reads it back, and only then mounts and marks it.
 // Returns true when the new filesystem is verified and in use.
 static bool installFilesystem(const String& url, int size, const String& sha256,
                               const String& version, WiFiClient& client) {
-  // The raw U_SPIFFS write replaces the littlefs partition underneath any live
-  // mount. Writing through that stale mount afterwards (the version marker, the
-  // log file sink) corrupted the fresh image and wedged littlefs on a field
-  // clock (2026-08-25). Quiesce first: silence the file sink, block remounts,
-  // unmount; then mount the new image fresh before anything touches it again.
-  logPauseFileSink();
-  g_fsMountBlocked = true;
-  FS_IMPL.end();
-  bool written = false;
-  FlashAttempt last = FlashAttempt::Ok;
-  {
-    UpdateQuiet quiet;
-    int txPower = UPDATE_TX_POWER_START;
-    for (int attempt = 1; attempt <= FLASH_WRITE_ATTEMPTS && !written; ++attempt) {
-      if (attempt > 1) {
-        logWarn(String("🔁 Filesystem update, attempt ") + attempt + "/" + FLASH_WRITE_ATTEMPTS);
-        txPower = nextUpdateTxPower(txPower, last);
-        setUpdateTxPower(txPower);
-        delay(1000);
-        waitForWifi(30000);
-      }
-      last = performFilesystemUpdate(url, size, client);
-      if (last != FlashAttempt::Ok) continue;
-      written = sha256.isEmpty() || filesystemMatches((size_t)size, sha256);
-      if (!written) {
-        last = FlashAttempt::WriteFailed;
-        logError("❌ Filesystem in flash differs from the published one");
-      }
-    }
-  }
+  const bool written = putFilesystem(url, size, sha256, version, client);
+  // The raw write replaces the littlefs partition underneath any live mount.
+  // Writing through that stale mount afterwards (the version marker, the log
+  // file sink) corrupted the fresh image and wedged littlefs on a field clock
+  // (2026-08-25). So the mount is dropped and the file sink silenced before the
+  // write, and the new image is mounted fresh before anything touches it again.
   const bool mounted = FS_IMPL.begin(false);
   g_fsMountBlocked = false;
   logResumeFileSink();
 
-  if (!written) {
-    // No marker, so the next check tries again.
-    logUpdateGaveUp("Filesystem", last);
-    return false;
-  }
+  if (!written) return false;  // no marker, so the next check tries again
   if (!mounted) {
     logError("❌ Filesystem written but remount failed");
     return false;
@@ -714,6 +946,7 @@ static bool installFilesystem(const String& url, int size, const String& sha256,
     writeFsImageVersion(version);
     if (sha256.length()) writeOtaNvs(NVS_FS_VERIFIED, version);
   }
+  clearStageNote();
   logInfo(sha256.isEmpty() ? "✅ Filesystem updated" : "✅ Filesystem updated and verified");
   return true;
 }
@@ -1026,7 +1259,27 @@ static void checkForFirmwareUpdateLegacy() {
 // Per-device OTA loop: depends on displaySettings (channel selection) and
 // grid_layout (debug log only). Excluded from the bootstrap build because
 // bootstrap doesn't link those singletons.
-static void checkForFirmwareUpdateV2() {
+static const char* NVS_TRY_VERSION = "try_ver";
+static const char* NVS_TRY_COUNT = "try_n";
+
+// Counts updates that did not get to an end, good or bad.
+struct InterruptedUpdateCount {
+  const String version;
+  const int before;
+  bool started = false;
+  InterruptedUpdateCount(const String& v, int n) : version(v), before(n) {}
+  ~InterruptedUpdateCount() { end(); }
+  void begin() {
+    if (started) return;
+    started = writeOtaNvs(NVS_TRY_VERSION, version) && writeOtaNvs(NVS_TRY_COUNT, String(before + 1));
+  }
+  void end() {
+    if (started) removeOtaNvs(NVS_TRY_COUNT);
+    started = false;
+  }
+};
+
+static void checkForFirmwareUpdateV2(bool atBoot) {
   logInfo("🔍 Checking for new firmware...");
   ledEventPulse(LedEvent::FirmwareCheck);
 
@@ -1059,6 +1312,16 @@ static void checkForFirmwareUpdateV2() {
     return;
   }
 
+  // An update that ends in a reset or a power cut never gets to clear this.
+  const bool sameVersion = readOtaNvs(NVS_TRY_VERSION) == remoteVersion;
+  const int interrupted = sameVersion ? readOtaNvs(NVS_TRY_COUNT).toInt() : 0;
+  if (atBoot && interrupted >= MAX_INTERRUPTED_UPDATES) {
+    logError(String("❌ Update to ") + remoteVersion + " was interrupted " + interrupted +
+             " times, not trying again at startup. Check the charger and use a short USB cable");
+    return;
+  }
+  InterruptedUpdateCount count(remoteVersion, interrupted);
+
   bool fsUpdated = false;
   if (!fsManifestUrl.isEmpty()) {
     JsonDocument fsDoc;
@@ -1085,6 +1348,7 @@ static void checkForFirmwareUpdateV2() {
           logInfo(String(need == FsInstall::Unverified ? "⬇️ Filesystem was never verified, installing again ("
                                                        : "⬇️ Updating filesystem (") +
                   fsVersion + ")...");
+          count.begin();
           fsUpdated = installFilesystem(fsUrl, fsSize, fsDoc["sha256"] | "", fsVersion, *client);
         }
       }
@@ -1098,6 +1362,7 @@ static void checkForFirmwareUpdateV2() {
     if (fsUpdated) {
       logInfo("🔁 Restarting to apply filesystem update...");
       delay(500);
+      count.end();
       safeRestart();
     } else {
 #if SUPPORT_OTA_V2 == 0
@@ -1126,6 +1391,7 @@ static void checkForFirmwareUpdateV2() {
   }
 
   logInfo("⬇️ Starting firmware update...");
+  count.begin();
   ledEventStop(LedEvent::FirmwareAvailable);
   ledEventStart(LedEvent::FirmwareDownloading);
   if (!performHttpOta(fwUrl, *client)) {
@@ -1137,6 +1403,7 @@ static void checkForFirmwareUpdateV2() {
   ledEventStop(LedEvent::FirmwareDownloading);
   ledEventStart(LedEvent::FirmwareApplying);
   delay(500);
+  count.end();
   safeRestart();
 }
 
@@ -1145,11 +1412,12 @@ static void checkForFirmwareUpdateV2() {
 #ifdef WORDCLOCK_BOOTSTRAP
 // Bootstrap firmware never auto-checks for updates; provisioning is driven
 // by installProductFirmware() called from the operator's product picker.
-void checkForFirmwareUpdate() {}
+void checkForFirmwareUpdate(bool) {}
+void finishStagedFilesystem() {}
 #else
-void checkForFirmwareUpdate() {
+void checkForFirmwareUpdate(bool atBoot) {
 #if SUPPORT_OTA_V2
-  checkForFirmwareUpdateV2();
+  checkForFirmwareUpdateV2(atBoot);
 #else
   checkForFirmwareUpdateLegacy();
 #endif

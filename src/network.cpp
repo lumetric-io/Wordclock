@@ -309,7 +309,38 @@ void initNetwork() {
 #endif
 }
 
+static volatile bool g_wifiPausedForUpdate = false;
+
+static void beginStaWithCredentials() {
+  if (g_usingFactoryWifi) {
+    // Nothing is stored, so the argless begin() below has nothing to
+    // reuse. Name the network explicitly — still without persisting it.
+    WiFi.persistent(false);
+    WiFi.begin(BOOTSTRAP_WIFI_SSID, BOOTSTRAP_WIFI_PASSWORD);
+    WiFi.persistent(true);
+  } else {
+    WiFi.begin(); // reuses stored credentials, and enables STA if the portal switched it off
+  }
+}
+
+void pauseWifiForUpdate() {
+  g_wifiPausedForUpdate = true;
+  delay(100);  // let a loop that is in processNetwork() get out of it
+  WiFi.mode(WIFI_OFF);
+}
+
+void resumeWifiAfterUpdate() {
+  WiFi.mode(WIFI_STA);
+  beginStaWithCredentials();
+  lastReconnectAttemptMs = millis();
+  g_wifiPausedForUpdate = false;
+}
+
 void processNetwork() {
+  if (g_wifiPausedForUpdate) {
+    g_wifiConnected = false;
+    return;
+  }
 #if WIFI_MANAGER_ENABLED
   // Only service the portal web server — do NOT call process() when idle, as
   // WiFiManager's internal state machine would otherwise auto-start the portal
@@ -406,15 +437,7 @@ void processNetwork() {
     if (mayReconnect &&
         (lastReconnectAttemptMs == 0 || now - lastReconnectAttemptMs >= WIFI_RECONNECT_INTERVAL_MS)) {
       logInfo("🔄 Attempting WiFi reconnect...");
-      if (g_usingFactoryWifi) {
-        // Nothing is stored, so the argless begin() below has nothing to
-        // reuse. Name the network explicitly — still without persisting it.
-        WiFi.persistent(false);
-        WiFi.begin(BOOTSTRAP_WIFI_SSID, BOOTSTRAP_WIFI_PASSWORD);
-        WiFi.persistent(true);
-      } else {
-        WiFi.begin(); // reuses stored credentials, and enables STA if the portal switched it off
-      }
+      beginStaWithCredentials();
       lastReconnectAttemptMs = now;
       reconnectWindowStartMs = now;
     }

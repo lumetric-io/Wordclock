@@ -4,7 +4,14 @@
 #include <Arduino.h>
 #include <vector>
 
-void checkForFirmwareUpdate();
+// atBoot: skip a version whose update was interrupted too often, so a clock with
+// a bad supply still gets to showing the time. The nightly check does try.
+void checkForFirmwareUpdate(bool atBoot = false);
+
+// Finishes copying a downloaded filesystem when a reset or power cut came in
+// between. Before Wi-Fi and before the filesystem is mounted.
+void finishStagedFilesystem();
+
 String getUiVersion();
 
 // Around anything that writes an image to flash: LEDs off, transmitter turned
