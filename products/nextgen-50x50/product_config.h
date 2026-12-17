@@ -1,7 +1,7 @@
 #pragma once
 
 #define PRODUCT_ID "nextgen-50x50"
-#define FIRMWARE_VERSION "nextgen-50x50-26.12.17-rc.2"
+#define FIRMWARE_VERSION "nextgen-50x50-26.12.17-rc.3"
 #define UI_VERSION "ui-nextgen-50x50-26.12.17-rc.1"
 #define PRODUCT_VARIANT_NEXTGEN 1
 #define DATA_PIN 4
