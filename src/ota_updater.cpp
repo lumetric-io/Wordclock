@@ -24,6 +24,8 @@ String getUiVersion() {
 }
 
 void checkForFirmwareUpdate() {}
+void updateQuietBegin() {}
+void updateQuietEnd() {}
 
 bool installProductFirmware(const String&, const String&) { return false; }
 bool listAvailableChannels(const String&, std::vector<ChannelTarget>& out) { out.clear(); return false; }
@@ -51,6 +53,7 @@ void syncUiFilesFromConfiguredVersion() {}
 #include <cstring>
 #include <cctype>
 #include "fs_install_check.h"
+#include "update_policy.h"
 #include "log.h"
 #include "secrets.h"
 #include "display_settings.h"
@@ -368,7 +371,56 @@ static bool isVersionNewer(const String& remote, const String& current) {
   return true;
 }
 
-static bool performHttpOtaOnce(const String& firmwareUrl, WiFiClient& client) {
+#ifndef WORDCLOCK_BOOTSTRAP
+#include "led_controller.h"
+#endif
+
+// Keeps the supply as steady as possible while flash is written: LEDs off and
+// the transmitter turned down. Nested use is fine, the outermost one restores.
+static int g_quietDepth = 0;
+static wifi_power_t g_quietSavedPower = WIFI_POWER_19_5dBm;
+
+static void setUpdateTxPower(int quarterDbm) {
+  // Never louder than the clock was set to.
+  WiFi.setTxPower((wifi_power_t)std::min(quarterDbm, (int)g_quietSavedPower));
+}
+
+void updateQuietBegin() {
+  if (g_quietDepth++ > 0) return;
+#ifndef WORDCLOCK_BOOTSTRAP
+  setLedsSuspended(true);
+#endif
+  g_quietSavedPower = WiFi.getTxPower();
+  setUpdateTxPower(UPDATE_TX_POWER_START);
+  // Runs after every 4 kB. The update task never blocks while the download is
+  // faster than the flash, which starves the idle task, and on core 0 that
+  // trips the 5 s watchdog halfway through the write.
+  Update.onProgress([](size_t done, size_t total) {
+    BOOT_EMIT_PROGRESS(done, total);
+    delay(1);
+  });
+}
+
+void updateQuietEnd() {
+  if (g_quietDepth == 0 || --g_quietDepth > 0) return;
+  WiFi.setTxPower(g_quietSavedPower);
+#ifndef WORDCLOCK_BOOTSTRAP
+  setLedsSuspended(false);
+#endif
+}
+
+struct UpdateQuiet {
+  UpdateQuiet() { updateQuietBegin(); }
+  ~UpdateQuiet() { updateQuietEnd(); }
+};
+
+// Between attempts: the link may have dropped, on a lower power in particular.
+static void waitForWifi(uint32_t timeoutMs) {
+  const uint32_t start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) delay(100);
+}
+
+static FlashAttempt performHttpOtaOnce(const String& firmwareUrl, WiFiClient& client) {
   HTTPClient http;
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setTimeout(15000);
@@ -379,72 +431,86 @@ static bool performHttpOtaOnce(const String& firmwareUrl, WiFiClient& client) {
 #endif
   if (!http.begin(client, firmwareUrl)) {
     logError("❌ http.begin failed");
-    return false;
+    return FlashAttempt::DownloadFailed;
   }
   int code = http.GET();
   if (code != 200) {
     logError("❌ Firmware download failed: HTTP " + String(code));
     http.end();
-    return false;
+    return FlashAttempt::DownloadFailed;
   }
 
   int contentLength = http.getSize();
   if (contentLength <= 0) {
     logError("❌ Invalid firmware size");
     http.end();
-    return false;
+    return FlashAttempt::DownloadFailed;
   }
 
   if (!Update.begin(contentLength)) {
     logError("❌ Update.begin() failed");
     http.end();
-    return false;
+    return FlashAttempt::WriteFailed;
   }
 
   WiFiClient& stream = http.getStream();
   size_t written = Update.writeStream(stream);
   http.end();
 
+  // Read before abort() replaces it.
+  const uint8_t err = Update.getError();
+  const bool writeError = err == UPDATE_ERROR_WRITE || err == UPDATE_ERROR_ERASE;
   if (written != (size_t)contentLength) {
     logError("❌ Incomplete write: " + String(written) + "/" + String(contentLength));
     Update.abort();
-    return false;
+    return writeError ? FlashAttempt::WriteFailed : FlashAttempt::DownloadFailed;
   }
   if (!Update.end()) {
     // The chip checks the checksum and hash of what is in flash here, so this is
     // where a bad write shows. The running firmware stays active.
     logError(String("❌ Update.end() failed: ") + Update.errorString());
-    return false;
+    return FlashAttempt::WriteFailed;
   }
   if (!Update.isFinished()) {
     logError("❌ Update not finished");
-    return false;
+    return FlashAttempt::WriteFailed;
   }
-  return true;
+  return FlashAttempt::Ok;
 }
 
 // Writing flash can leave bytes unwritten, seen on clocks with a weak supply.
 // Another attempt often gets it right.
 static const int FLASH_WRITE_ATTEMPTS = 3;
 
-static void logFlashWriteGaveUp(const char* what) {
+static void logUpdateGaveUp(const char* what, FlashAttempt last) {
+  if (last == FlashAttempt::DownloadFailed) {
+    logError(String("❌ ") + what + " could not be downloaded in " + FLASH_WRITE_ATTEMPTS + " attempts");
+    return;
+  }
   logError(String("❌ ") + what + " could not be written correctly in " + FLASH_WRITE_ATTEMPTS +
            " attempts. Check the charger and use a short USB cable, then try again");
 }
 
 static bool performHttpOta(const String& firmwareUrl, WiFiClient& client) {
+  UpdateQuiet quiet;
+  int txPower = UPDATE_TX_POWER_START;
+  FlashAttempt last = FlashAttempt::Ok;
   for (int attempt = 1; attempt <= FLASH_WRITE_ATTEMPTS; ++attempt) {
     if (attempt > 1) {
       logWarn(String("🔁 Firmware update, attempt ") + attempt + "/" + FLASH_WRITE_ATTEMPTS);
+      txPower = nextUpdateTxPower(txPower, last);
+      setUpdateTxPower(txPower);
       delay(1000);
+      waitForWifi(10000);
     }
-    if (performHttpOtaOnce(firmwareUrl, client)) return true;
+    last = performHttpOtaOnce(firmwareUrl, client);
+    if (last == FlashAttempt::Ok) return true;
   }
-  logFlashWriteGaveUp("Firmware");
+  logUpdateGaveUp("Firmware", last);
   return false;
 }
 
-static bool performFilesystemUpdate(const String& fsUrl, int expectedSize, WiFiClient& client) {
+static FlashAttempt performFilesystemUpdate(const String& fsUrl, int expectedSize, WiFiClient& client) {
   HTTPClient http;
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setTimeout(15000);
@@ -455,47 +521,50 @@ static bool performFilesystemUpdate(const String& fsUrl, int expectedSize, WiFiC
 #endif
   if (!http.begin(client, fsUrl)) {
     logError("❌ http.begin failed for filesystem update");
-    return false;
+    return FlashAttempt::DownloadFailed;
   }
   int code = http.GET();
   if (code != 200) {
     logError("❌ Filesystem download failed: HTTP " + String(code));
     http.end();
-    return false;
+    return FlashAttempt::DownloadFailed;
   }
 
   int contentLength = http.getSize();
   if (expectedSize > 0 && contentLength != expectedSize) {
     logError("❌ Filesystem size mismatch: " + String(contentLength) + "/" + String(expectedSize));
     http.end();
-    return false;
+    return FlashAttempt::DownloadFailed;
   }
   if (contentLength <= 0) {
     logError("❌ Invalid filesystem size");
     http.end();
-    return false;
+    return FlashAttempt::DownloadFailed;
   }
 
   if (!Update.begin(contentLength, U_SPIFFS)) {
     logError("❌ Update.begin(U_SPIFFS) failed");
     http.end();
-    return false;
+    return FlashAttempt::WriteFailed;
   }
 
   WiFiClient& stream = http.getStream();
   size_t written = Update.writeStream(stream);
   http.end();
 
+  // Read before abort() replaces it.
+  const uint8_t err = Update.getError();
+  const bool writeError = err == UPDATE_ERROR_WRITE || err == UPDATE_ERROR_ERASE;
   if (written != (size_t)contentLength) {
     logError("❌ Filesystem write incomplete: " + String(written) + "/" + String(contentLength));
     Update.abort();
-    return false;
+    return writeError ? FlashAttempt::WriteFailed : FlashAttempt::DownloadFailed;
   }
   if (!Update.end(true)) {
     logError(String("❌ Filesystem Update.end() failed: ") + Update.errorString());
-    return false;
+    return FlashAttempt::WriteFailed;
   }
-  return Update.isFinished();
+  return Update.isFinished() ? FlashAttempt::Ok : FlashAttempt::WriteFailed;
 }
 
 // Reads the filesystem partition back and compares it with the hash in fs.json.
@@ -569,14 +638,26 @@ static bool installFilesystem(const String& url, int size, const String& sha256,
   g_fsMountBlocked = true;
   FS_IMPL.end();
   bool written = false;
-  for (int attempt = 1; attempt <= FLASH_WRITE_ATTEMPTS && !written; ++attempt) {
-    if (attempt > 1) {
-      logWarn(String("🔁 Filesystem update, attempt ") + attempt + "/" + FLASH_WRITE_ATTEMPTS);
-      delay(1000);
+  FlashAttempt last = FlashAttempt::Ok;
+  {
+    UpdateQuiet quiet;
+    int txPower = UPDATE_TX_POWER_START;
+    for (int attempt = 1; attempt <= FLASH_WRITE_ATTEMPTS && !written; ++attempt) {
+      if (attempt > 1) {
+        logWarn(String("🔁 Filesystem update, attempt ") + attempt + "/" + FLASH_WRITE_ATTEMPTS);
+        txPower = nextUpdateTxPower(txPower, last);
+        setUpdateTxPower(txPower);
+        delay(1000);
+        waitForWifi(10000);
+      }
+      last = performFilesystemUpdate(url, size, client);
+      if (last != FlashAttempt::Ok) continue;
+      written = sha256.isEmpty() || filesystemMatches((size_t)size, sha256);
+      if (!written) {
+        last = FlashAttempt::WriteFailed;
+        logError("❌ Filesystem in flash differs from the published one");
+      }
     }
-    if (!performFilesystemUpdate(url, size, client)) continue;
-    written = sha256.isEmpty() || filesystemMatches((size_t)size, sha256);
-    if (!written) logError("❌ Filesystem in flash differs from the published one");
   }
   const bool mounted = FS_IMPL.begin(false);
   g_fsMountBlocked = false;
@@ -584,7 +665,7 @@ static bool installFilesystem(const String& url, int size, const String& sha256,
 
   if (!written) {
     // No marker, so the next check tries again.
-    logFlashWriteGaveUp("Filesystem");
+    logUpdateGaveUp("Filesystem", last);
     return false;
   }
   if (!mounted) {
@@ -933,7 +1014,8 @@ static void checkForFirmwareUpdateV2() {
 
   const String remoteVersion = target["version"] | "";
   const String manifestUrl = target["manifest_url"] | "";
-  const String fsManifestUrl = target["fs_manifest_url"] | "";
+  const String fsManifestUrl = chooseFsManifestUrl(target["fs_manifest_url"] | "",
+                                                   target["fs_manifest_url_verified"] | "");
   if (manifestUrl.isEmpty()) {
     logError("❌ OTA manifest_url missing");
     return;
@@ -1047,14 +1129,8 @@ void checkForFirmwareUpdate() {
 bool installProductFirmware(const String& productId, const String& channel) {
   logInfo(String("🔧 Bootstrap provisioning ") + productId + " (" + channel + ")");
 
-  // Update is a global singleton — registering once here means the same
-  // callback fires for both the fs and firmware writeStream() loops, with
-  // `total` automatically tracking whichever Update.begin(contentLength)
-  // call is currently in flight.
-  Update.onProgress([](size_t done, size_t total) {
-    BOOT_EMIT_PROGRESS(done, total);
-  });
-
+  // Progress reaches the bootstrap page through the callback updateQuietBegin()
+  // registers; its `total` follows whichever of the two writes is in flight.
   BOOT_EMIT_PHASE("fetching-channels", "Fetching manifest…");
 
   std::unique_ptr<WiFiClient> client(new WiFiClient());
@@ -1072,7 +1148,8 @@ bool installProductFirmware(const String& productId, const String& channel) {
   }
 
   const String manifestUrl = target["manifest_url"] | "";
-  const String fsManifestUrl = target["fs_manifest_url"] | "";
+  const String fsManifestUrl = chooseFsManifestUrl(target["fs_manifest_url"] | "",
+                                                   target["fs_manifest_url_verified"] | "");
   if (manifestUrl.isEmpty()) {
     logError("❌ Bootstrap: manifest_url missing");
     return false;

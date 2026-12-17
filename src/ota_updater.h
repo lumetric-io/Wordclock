@@ -7,6 +7,11 @@
 void checkForFirmwareUpdate();
 String getUiVersion();
 
+// Around anything that writes an image to flash: LEDs off, transmitter turned
+// down. Every begin needs an end; nested pairs are fine.
+void updateQuietBegin();
+void updateQuietEnd();
+
 // Bootstrap-only OTA primitives (used by the nextgen-bootstrap firmware on
 // first-flash provisioning). No-ops when OTA is disabled at compile time.
 

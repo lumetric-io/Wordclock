@@ -61,9 +61,7 @@ static void otaUpdateTask(void* params) {
   logInfo("🧵 OTA update task started");
   set_update_running(true);
   mqtt_publish_update_status(true);
-  setLedsSuspended(true);
   checkForFirmwareUpdate();
-  setLedsSuspended(false);
   set_update_running(false);
   mqtt_publish_update_status(false);
   g_otaTaskHandle = nullptr;
@@ -79,9 +77,7 @@ static void installBootstrapTask(void* /*params*/) {
   logInfo("🧵 Bootstrap re-install task started");
   set_update_running(true);
   mqtt_publish_update_status(true);
-  setLedsSuspended(true);
   bool ok = installProductFirmware("nextgen-bootstrap", "stable");
-  setLedsSuspended(false);
   if (!ok) {
     logError("❌ Bootstrap re-install failed");
     set_update_running(false);
@@ -1404,6 +1400,7 @@ void setupWebRoutes() {
 
       if (upload.status == UPLOAD_FILE_START) {
         logInfo("📂 Upload started: " + upload.filename);
+        updateQuietBegin();
         if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
           logError("❌ Update.begin() failed");
           Update.printError(Serial);
@@ -1420,9 +1417,14 @@ void setupWebRoutes() {
         logInfo("📥 Upload completed");
         logDebug("Total " + String(Update.size()) + " bytes");
         if (!Update.end(true)) {
-          logError("❌ Update.end() failed");
+          logError(String("❌ Update.end() failed: ") + Update.errorString());
           Update.printError(Serial);
         }
+        updateQuietEnd();
+      } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        Update.abort();
+        updateQuietEnd();
+        logError("❌ Firmware upload aborted");
       }
     }
   );
@@ -1444,6 +1446,7 @@ void setupWebRoutes() {
       HTTPUpload& upload = server.upload();
       if (upload.status == UPLOAD_FILE_START) {
         logInfo("📂 Filesystem upload started: " + upload.filename);
+        updateQuietBegin();
         // Same stale-mount hazard as the OTA fs path: the write below
         // replaces the littlefs partition under the live mount. Quiesce
         // before writing, remount fresh at END or ABORTED.
@@ -1466,6 +1469,7 @@ void setupWebRoutes() {
           logError("❌ Update.end(U_SPIFFS) failed");
           Update.printError(Serial);
         }
+        updateQuietEnd();
         if (!FS_IMPL.begin(false)) {
           logError("❌ Filesystem remount after upload failed");
         }
@@ -1474,6 +1478,7 @@ void setupWebRoutes() {
         logDebug("Filesystem total " + String(Update.size()) + " bytes");
       } else if (upload.status == UPLOAD_FILE_ABORTED) {
         Update.abort();
+        updateQuietEnd();
         FS_IMPL.begin(false);
         logResumeFileSink();
         logError("❌ Filesystem upload aborted");
@@ -1498,7 +1503,7 @@ void setupWebRoutes() {
       nullptr,
       1,
       &g_otaTaskHandle,
-      tskNO_AFFINITY
+      ARDUINO_RUNNING_CORE  // core 0 holds Wi-Fi and the watched idle task
     );
     if (ok != pdPASS) {
       set_update_running(false);
@@ -1531,7 +1536,7 @@ void setupWebRoutes() {
       nullptr,
       1,
       &g_otaTaskHandle,
-      tskNO_AFFINITY
+      ARDUINO_RUNNING_CORE  // core 0 holds Wi-Fi and the watched idle task
     );
     if (ok != pdPASS) {
       g_otaTaskHandle = nullptr;
