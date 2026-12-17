@@ -133,7 +133,7 @@ void runtimeInitOnSetup(bool wifiConnected, WebServer& server) {
     bool autoAllowed = displaySettings.getAutoUpdate() && displaySettings.getUpdateChannel() != "develop";
     if (autoAllowed) {
       logInfo("✅ Connected to WiFi. Starting firmware check...");
-      checkForFirmwareUpdate();
+      checkForFirmwareUpdate(true);
     } else {
       logInfo("ℹ️ Automatic firmware updates disabled. Skipping check.");
     }
@@ -217,7 +217,7 @@ void runtimeEnsureOnlineServices(WebServer& server) {
     bool autoAllowed = displaySettings.getAutoUpdate() && displaySettings.getUpdateChannel() != "develop";
     if (autoAllowed) {
       logInfo("✅ Connected to WiFi. Starting firmware check...");
-      checkForFirmwareUpdate();
+      checkForFirmwareUpdate(true);
     } else {
       logInfo("ℹ️ Automatic firmware updates disabled. Skipping check.");
     }

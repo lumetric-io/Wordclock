@@ -23,6 +23,10 @@ inline int nextUpdateTxPower(int current, FlashAttempt last) {
   return 78;                    // 19.5 dBm
 }
 
+// Resets or power cuts during the same update before a clock stops trying it at
+// every startup.
+static const int MAX_INTERRUPTED_UPDATES = 3;
+
 // Which filesystem manifest this firmware follows.
 //
 // Firmware up to 26.08.27 writes the filesystem without reading it back and

@@ -25,6 +25,11 @@ TEST(UpdatePolicy, ChannelWithoutTheNewFieldStillWorks) {
   EXPECT_TRUE(chooseFsManifestUrl("", "") == "");
 }
 
+TEST(UpdatePolicy, AFewInterruptionsAreAllowed) {
+  EXPECT_GE(MAX_INTERRUPTED_UPDATES, 2);
+  EXPECT_LE(MAX_INTERRUPTED_UPDATES, 5);
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
