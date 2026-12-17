@@ -417,7 +417,45 @@ struct UpdateQuiet {
 // Between attempts: the link may have dropped, on a lower power in particular.
 static void waitForWifi(uint32_t timeoutMs) {
   const uint32_t start = millis();
+  // The main loop may be the one waiting here, so nobody else reconnects.
+  if (WiFi.status() != WL_CONNECTED) WiFi.reconnect();
   while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) delay(100);
+}
+
+// Update.writeStream() only gives up on a silent connection after 300 reads that
+// each wait out the 15 s stream timeout: 75 minutes with the LEDs off. Seen as a
+// clock that stayed dark and off the network after an update (2026-12-17).
+static const uint32_t DOWNLOAD_STALL_MS = 20000;
+
+static size_t downloadToFlash(WiFiClient& stream, size_t total) {
+  std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[4096]);
+  if (!buf) {
+    logError("❌ Update: out of memory");
+    return 0;
+  }
+  size_t done = 0;
+  uint32_t lastData = millis();
+  while (done < total) {
+    const int avail = stream.available();
+    const int got = avail > 0 ? stream.read(buf.get(), std::min({(size_t)avail, (size_t)4096, total - done})) : 0;
+    if (got > 0) {
+      const size_t put = Update.write(buf.get(), got);
+      done += put;
+      if (put != (size_t)got) break;
+      lastData = millis();
+      continue;
+    }
+    if (!stream.connected()) {
+      logWarn("📶 Connection lost during the download");
+      break;
+    }
+    if (millis() - lastData > DOWNLOAD_STALL_MS) {
+      logWarn("📶 No data for " + String(DOWNLOAD_STALL_MS / 1000) + " s, download stopped");
+      break;
+    }
+    delay(5);
+  }
+  return done;
 }
 
 static FlashAttempt performHttpOtaOnce(const String& firmwareUrl, WiFiClient& client) {
@@ -454,7 +492,7 @@ static FlashAttempt performHttpOtaOnce(const String& firmwareUrl, WiFiClient& cl
   }
 
   WiFiClient& stream = http.getStream();
-  size_t written = Update.writeStream(stream);
+  size_t written = downloadToFlash(stream, contentLength);
   http.end();
 
   // Read before abort() replaces it.
@@ -501,7 +539,7 @@ static bool performHttpOta(const String& firmwareUrl, WiFiClient& client) {
       txPower = nextUpdateTxPower(txPower, last);
       setUpdateTxPower(txPower);
       delay(1000);
-      waitForWifi(10000);
+      waitForWifi(30000);
     }
     last = performHttpOtaOnce(firmwareUrl, client);
     if (last == FlashAttempt::Ok) return true;
@@ -549,7 +587,7 @@ static FlashAttempt performFilesystemUpdate(const String& fsUrl, int expectedSiz
   }
 
   WiFiClient& stream = http.getStream();
-  size_t written = Update.writeStream(stream);
+  size_t written = downloadToFlash(stream, contentLength);
   http.end();
 
   // Read before abort() replaces it.
@@ -648,7 +686,7 @@ static bool installFilesystem(const String& url, int size, const String& sha256,
         txPower = nextUpdateTxPower(txPower, last);
         setUpdateTxPower(txPower);
         delay(1000);
-        waitForWifi(10000);
+        waitForWifi(30000);
       }
       last = performFilesystemUpdate(url, size, client);
       if (last != FlashAttempt::Ok) continue;
