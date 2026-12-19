@@ -274,13 +274,14 @@ static bool fetchManifest(JsonDocument& doc, WiFiClientSecure& client, const Str
 
 #endif
 
+#ifndef OTA_CHANNEL_TRACK
+#define OTA_CHANNEL_TRACK ""
+#endif
+
 static String buildOta2ChannelUrl(const String& productId, const String& channel) {
   String url = String(OTA_BASE_URL);
   if (!url.endsWith("/")) url += "/";
-  url += productId;
-  url += "/channels/";
-  url += channel;
-  url += ".json";
+  url += channelFilePath(productId, channel, PRODUCT_ID, OTA_CHANNEL_TRACK);
   return url;
 }
 
