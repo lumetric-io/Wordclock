@@ -420,6 +420,45 @@ and especially if it climbs at a clock's local 00:xx, the prune loop is where
 to look next. If it never appears again, the retry has already made this a
 non-event.
 
+## Time: European time servers only
+
+Surfaced 2026-12-21, while writing privacy statement 1.1 for chronolett.com
+(lumetric repo, roadmap WEB-10). Decision by Ron that day: work towards
+European time servers only. Not built.
+
+**What the clock does today.** `src/config.h` sets `NTP_SERVER1` to
+`pool.ntp.org` and `NTP_SERVER2` to `time.nist.gov`. `main.cpp` passes both
+to `initTimeSync()`, which hands them to `configTzTime()`
+(`src/time_sync.h`). Those three places are the only references in the repo.
+
+**Why it matters.** A time server sees the IP address of the customer's
+internet connection, nothing else. `time.nist.gov` is run by the United States
+government, so a request that lands there takes that address outside the EEA.
+The global zone `pool.ntp.org` usually answers with servers near the client,
+but it does not promise that they are in Europe. How often a clock actually
+reaches the second server has not been measured.
+
+**What to choose when this is built.**
+
+- The continental zone of the pool for both slots (`0.europe.pool.ntp.org`,
+  `1.europe.pool.ntp.org`). Smallest change: two defines. A clock outside
+  Europe still gets the time, from further away.
+- The NTP Pool asks makers of devices to use a vendor zone of their own
+  instead of the generic names. Read their page for vendors first, and check
+  whether a vendor zone can be limited to Europe. Not looked into yet.
+- A time source of our own would keep the address away from third parties
+  altogether, but then showing the time depends on our server. Only with a
+  fallback.
+
+**What follows from it.** Clocks that have automatic updates off keep the old
+servers, so "European only" is true for the fleet only once every clock runs
+the new firmware. For that reason privacy statement 1.1 and the technology
+page of chronolett.com name no location: they say "public time servers run by
+third parties". They can stay as they are after this change. If the firmware
+ever sends more than a plain time request, those two texts have to follow
+(`chronolett-website/CLAUDE.md` in the lumetric repo, "What the clock talks
+to").
+
 ## Security hardening — full-repo review findings
 
 Surfaced 2026-07-04 from a full firmware security review. The device's whole
