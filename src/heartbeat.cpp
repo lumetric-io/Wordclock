@@ -342,6 +342,13 @@ bool sendHeartbeat() {
   // Wordclock state
   req["brightness"] = ledState.getBrightness();
   req["nightModeActive"] = nightMode.isActive();
+  // Is the face showing the fixed showroom time instead of the time? A clock
+  // went to a customer that way and nothing in the fleet could tell. It is also
+  // what closes the set_sell_mode command (device_commands.h), and the portal
+  // takes its presence as proof that this firmware knows set_brightness,
+  // set_auto_update and set_sell_mode. Never ship the field without the three
+  // kinds, or the kinds without the field.
+  req["sellMode"] = displaySettings.isSellMode();
   // TODO: server expects this field; with the setup wizard removed, hardcoded true.
   // Drop the field once the heartbeat server tolerates its absence.
   req["setupComplete"] = true;
