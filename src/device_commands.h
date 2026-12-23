@@ -18,10 +18,11 @@
 // what the next beat reports anyway (`logLevel` for set_log_level,
 // `logDeleteOnBoot` for set_log_delete_on_boot, `logRetentionDays` for
 // set_log_retention_days, `channel` for set_update_channel, `uptime` for
-// reboot), which is why every command must be idempotent: a pending one is
-// handed over again on every single beat until the portal sees it took, or it
-// expires. Applying the same command twenty times must be indistinguishable
-// from applying it once.
+// reboot, `brightness` for set_brightness, `autoUpdate` for set_auto_update,
+// `sellMode` for set_sell_mode), which is why every command must be
+// idempotent: a pending one is handed over again on every single beat until
+// the portal sees it took, or it expires. Applying the same command twenty
+// times must be indistinguishable from applying it once.
 //
 // That is also the admission test for a new kind. A kind whose effect no
 // heartbeat field reports can never close: it would be re-sent on every beat
@@ -29,12 +30,25 @@
 // command that had worked. So a new kind either changes something the beat
 // already carries, or it ships its reporting field in the same migration.
 //
-// The whitelist in the .cpp is the blast radius. Nothing the customer can see
-// (brightness, colour, language, dialect, night mode) is commandable, and that
-// is a policy line rather than a technical one: those settings belong to the
-// person who bought the clock. What is commandable is diagnostic and
-// operational only: how much is logged, whether logs survive a boot, how long
-// they are kept, which OTA channel the unit follows, and a restart.
+// The whitelist in the .cpp is the blast radius. Five kinds are diagnostic and
+// operational: how much is logged, whether logs survive a boot, how long they
+// are kept, which OTA channel the unit follows, and a restart. A sixth,
+// set_auto_update, is operational too: it undoes the trap in which a clock that
+// was once moved to the develop channel keeps automatic updates off for good.
+//
+// Until 2026-12-23 the line stopped there: nothing the customer can see was
+// commandable, because those settings belong to the person who bought the
+// clock. Ron moved that line for two settings, brightness and sell mode, after
+// a clock reached a customer with sell mode still on and another sat at
+// brightness 3 of 255 with nobody able to do anything about it from a distance.
+// They are support levers for one clock at a time, issued by hand, and the
+// device logs each one with the command id. Colour, language, dialect and night
+// mode stay out, for the old reason.
+//
+// The portal offers set_brightness, set_auto_update and set_sell_mode only to
+// a clock whose beat carries `sellMode` (heartbeat.cpp): that field is how it
+// knows the firmware has them. The field and the three kinds ship together or
+// not at all.
 //
 // Design: lumetric/docs/clock-commands.md.
 
@@ -72,4 +86,15 @@ bool deviceCommandsTestRebootArmed();
 // The OTA channel is the third: display_settings.h is header-only and opens
 // Preferences, so it cannot be reached from a native binary at all.
 String deviceCommandsTestUpdateChannel();
+// Brightness, automatic updates and sell mode live in the same two headers and
+// are substituted the same way. The brightness stand-in keeps the real setter's
+// clamp to the product cap, so a handler that passes a value through instead of
+// refusing it is caught here.
+int deviceCommandsTestBrightness();
+void deviceCommandsTestSetBrightness(int level);
+void deviceCommandsTestSetMaxBrightness(int cap);
+bool deviceCommandsTestAutoUpdate();
+void deviceCommandsTestSetAutoUpdate(bool on);
+bool deviceCommandsTestSellMode();
+void deviceCommandsTestSetSellMode(bool on);
 #endif

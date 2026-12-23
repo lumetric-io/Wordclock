@@ -30,15 +30,44 @@ static String s_testChannel = "stable";
 static String currentUpdateChannel() { return s_testChannel; }
 static void applyUpdateChannel(const String& channel) { s_testChannel = channel; }
 
+// Brightness, automatic updates and sell mode, for the same reason. The
+// brightness stand-in clamps to the cap exactly as LedState::setBrightness()
+// does, because that clamp is what a handler must not lean on.
+static int s_testBrightness = 64;
+static int s_testMaxBrightness = 255;
+static bool s_testAutoUpdate = true;
+static bool s_testSellMode = false;
+static int currentBrightness() { return s_testBrightness; }
+static int maxBrightness() { return s_testMaxBrightness; }
+static void applyBrightness(int level) {
+  s_testBrightness = level > s_testMaxBrightness ? s_testMaxBrightness : level;
+}
+static bool currentAutoUpdate() { return s_testAutoUpdate; }
+static void applyAutoUpdate(bool on) { s_testAutoUpdate = on; }
+static bool currentSellMode() { return s_testSellMode; }
+static void applySellMode(bool on) { s_testSellMode = on; }
+
 #else
 
 #include "display_settings.h"
+#include "led_state.h"
 #include "system_utils.h"
 
 static String currentUpdateChannel() { return displaySettings.getUpdateChannel(); }
 static void applyUpdateChannel(const String& channel) {
   displaySettings.setUpdateChannel(channel);
 }
+
+// None of the three needs a redraw from here: ClockDisplay::update() renders
+// the effective time with the current brightness on every pass of loop(), so
+// the face follows within one pass and fades as it does for the dashboard.
+static int currentBrightness() { return ledState.getBrightness(); }
+static int maxBrightness() { return MAX_BRIGHTNESS; }
+static void applyBrightness(int level) { ledState.setBrightness(static_cast<uint8_t>(level)); }
+static bool currentAutoUpdate() { return displaySettings.getAutoUpdate(); }
+static void applyAutoUpdate(bool on) { displaySettings.setAutoUpdate(on); }
+static bool currentSellMode() { return displaySettings.isSellMode(); }
+static void applySellMode(bool on) { displaySettings.setSellMode(on); }
 
 // Timeout 0: never block the render loop waiting for NTP. A clock whose time
 // is not yet synced simply does not reboot, which is the intended behaviour
@@ -56,13 +85,15 @@ static void restartNow() { safeRestart(); }
 // hands over at most 4 commands and its bodies are a few hundred bytes.
 static const size_t MAX_RESPONSE_BYTES = 4096;
 
-// Raised from 4 to 6 when the whitelist grew to five kinds. The table holds at
-// most one pending command per kind, so five is now a reachable state, and a
-// cap at four would silently defer one of them to the next beat an hour later.
-// Six leaves room for one more kind without this becoming a two-repo change
-// again. The portal's LIMIT mirrors it; both exist so a runaway issuer cannot
-// make a clock parse an unbounded body.
-static const int MAX_COMMANDS = 6;
+// Raised from 4 to 6 when the whitelist grew to five kinds, and to 9 when it
+// grew to eight. The table holds at most one pending command per kind, so one
+// of each is a reachable state, and a cap below that would silently defer one
+// of them to the next beat. Nine leaves room for one more kind without this
+// becoming a two-repo change again. The portal's LIMIT mirrors it; both exist
+// so a runaway issuer cannot make a clock parse an unbounded body. Firmware
+// that still has the cap at six reads the first six and leaves the rest for
+// the beat after.
+static const int MAX_COMMANDS = 9;
 
 // A reboot is refused below this uptime. This is what stops a clock whose RTC
 // is stuck reading 04:00 from rebooting itself in a loop: each boot has to
@@ -223,6 +254,94 @@ static void applySetUpdateChannel(JsonObjectConst args, int id) {
   logWarn(String("Update channel set to ") + channel + " by fleet command #" + id);
 }
 
+// The first of the two kinds that change what the customer sees, see the
+// header for why the line moved. The beat has carried `brightness` for as long
+// as there has been a beat, so this one costs no heartbeat field.
+//
+// 0 to the product's cap, and out of range is REFUSED rather than clamped, for
+// the same reason as the retention window: LedState::setBrightness() clamps to
+// MAX_BRIGHTNESS, so a portal asking for 255 on a product capped lower would
+// wait for a value the beat never reports. A number with a fraction is not a
+// level either. 0 is accepted because the dashboard accepts it too; it is the
+// operator who has to mean it.
+//
+// The customer's own setting is overwritten, which is the point and also the
+// cost: there is no record on the clock of what it was before. The write to NVS
+// is the deferred one every other brightness change gets.
+static void applySetBrightness(JsonObjectConst args, int id) {
+  JsonVariantConst level = args["level"];
+  if (!level.is<int>()) {
+    logWarn("Fleet command set_brightness without a whole number, ignored");
+    return;
+  }
+
+  const int target = level.as<int>();
+  if (target < 0 || target > maxBrightness()) {
+    logWarn(String("Fleet command set_brightness out of range: ") + target);
+    return;
+  }
+
+  if (currentBrightness() == target) return;
+
+  applyBrightness(target);
+  logWarn(String("Brightness set to ") + target + " by fleet command #" + id);
+}
+
+// Closes against `autoUpdate`, on the beat since long before this kind existed.
+//
+// It exists to undo a trap. Moving a clock to the develop channel switches
+// automatic updates off and stores that, and moving it back to stable does not
+// switch them on again, so a unit that was borrowed for one test stopped
+// updating for good and only somebody at the clock could change that.
+//
+// On is refused while the unit follows develop. DisplaySettings forces the
+// setting off there at every start, and the update check ignores it on that
+// channel anyway, so applying it would report "on" for the rest of this boot,
+// close the command, and mean nothing. Move the channel first; the portal hands
+// commands over in the order they were issued and they are applied in order.
+static void applySetAutoUpdate(JsonObjectConst args, int id) {
+  JsonVariantConst enabled = args["enabled"];
+  if (!enabled.is<bool>()) {
+    logWarn("Fleet command set_auto_update without a boolean, ignored");
+    return;
+  }
+
+  const bool target = enabled.as<bool>();
+  if (target && currentUpdateChannel() == "develop") {
+    logWarn("Fleet command set_auto_update on refused: the develop channel never updates by itself");
+    return;
+  }
+
+  if (currentAutoUpdate() == target) return;
+
+  applyAutoUpdate(target);
+  logWarn(String("Automatic updates set to ") + (target ? "on" : "off") +
+          " by fleet command #" + id);
+}
+
+// The second kind that changes what the customer sees: the fixed showroom time.
+// It needs the `sellMode` heartbeat field to close, so unlike the two above it
+// is a server-first change, and that field is worth having for its own sake: a
+// clock was shipped with sell mode on and nothing in the fleet could tell.
+//
+// Sell mode lives in RAM only (display_settings.h), so "on" holds until the
+// next start and "off" is also what any restart does. A command that is still
+// pending after such a restart is simply applied again.
+static void applySetSellMode(JsonObjectConst args, int id) {
+  JsonVariantConst enabled = args["enabled"];
+  if (!enabled.is<bool>()) {
+    logWarn("Fleet command set_sell_mode without a boolean, ignored");
+    return;
+  }
+
+  const bool target = enabled.as<bool>();
+  if (currentSellMode() == target) return;
+
+  applySellMode(target);
+  logWarn(String("Sell time set to ") + (target ? "on" : "off") +
+          " by fleet command #" + id);
+}
+
 static void applyReboot(JsonObjectConst args, int id) {
   const char* at = args["at"];
   if (!at) at = "now";
@@ -300,6 +419,12 @@ void deviceCommandsHandleResponse(const String& body) {
       applySetUpdateChannel(args, id);
     } else if (strcmp(kind, "reboot") == 0) {
       applyReboot(args, id);
+    } else if (strcmp(kind, "set_brightness") == 0) {
+      applySetBrightness(args, id);
+    } else if (strcmp(kind, "set_auto_update") == 0) {
+      applySetAutoUpdate(args, id);
+    } else if (strcmp(kind, "set_sell_mode") == 0) {
+      applySetSellMode(args, id);
     } else {
       logWarn(String("Ignoring unknown fleet command: ") + kind);
     }
@@ -340,6 +465,10 @@ void deviceCommandsTestReset() {
   s_testTime = {};
   s_testRestartCount = 0;
   s_testChannel = "stable";
+  s_testBrightness = 64;
+  s_testMaxBrightness = 255;
+  s_testAutoUpdate = true;
+  s_testSellMode = false;
 }
 
 void deviceCommandsTestSetLocalTime(bool valid, int hour, int minute) {
@@ -354,5 +483,13 @@ int deviceCommandsTestRestartCount() { return s_testRestartCount; }
 bool deviceCommandsTestRebootArmed() { return s_rebootArmed; }
 
 String deviceCommandsTestUpdateChannel() { return s_testChannel; }
+
+int deviceCommandsTestBrightness() { return s_testBrightness; }
+void deviceCommandsTestSetBrightness(int level) { s_testBrightness = level; }
+void deviceCommandsTestSetMaxBrightness(int cap) { s_testMaxBrightness = cap; }
+bool deviceCommandsTestAutoUpdate() { return s_testAutoUpdate; }
+void deviceCommandsTestSetAutoUpdate(bool on) { s_testAutoUpdate = on; }
+bool deviceCommandsTestSellMode() { return s_testSellMode; }
+void deviceCommandsTestSetSellMode(bool on) { s_testSellMode = on; }
 
 #endif
