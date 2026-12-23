@@ -45,7 +45,7 @@ are passed as **query string** on a `GET`.
 | `/getAnimate` | GET | — | — | `200` `on` \| `off` | `web_routes.h:1474` |
 | `/toggle` | GET | `state=...` (query) | **only `on` enables**; everything else (incl. `1`, `0`, `off`) disables | `200 "OK"` | Clock on/off. ⚠️ **Does NOT accept `0|1`** — see mismatch §9.1. `web_routes.h:1058` |
 | `/status` | GET | — | — | `200` `on` \| `off` | Read-back for `/toggle` (clock enabled state). `web_routes.h:992` |
-| `/setSellMode` | GET | `state=...` (query) | truthy = `on` \| `1` \| `true` | `200 "OK"` / `400 "Missing state"` | Demo mode: forces the 11:49 display. `web_routes.h:1451` |
+| `/setSellMode` | GET | `state=...` (query) | truthy = `on` \| `1` \| `true` | `200 "OK"` / `400 "Missing state"` | Sell mode: forces the fixed showroom time, 08:43 (`SELL_MODE_HOUR`/`SELL_MODE_MINUTE` in `display_settings.h`). Not stored: off again after every start, be it power-up, restart or update. `web_routes.h:1451` |
 | `/getSellMode` | GET | — | — | `200` `on` \| `off` | `web_routes.h:1447` |
 | `/setNightModeConfig` | **POST** | **JSON body** (not query) | see §1.2 | `200` JSON (same shape as `/getNightModeConfig`) / `400` on invalid field | `web_routes.h:1506` |
 | `/getNightModeConfig` | GET | — | — | `200` JSON (see §1.2) | `web_routes.h:1498` |

@@ -20,7 +20,18 @@ public:
     prefs_.begin("wc_display", false);  // Note: renamed namespace for safety
     hetIsDurationSec_ = prefs_.getUShort("his_sec", 360); // default ALWAYS (360s)
     if (hetIsDurationSec_ > 360) hetIsDurationSec_ = 360;
-    sellMode_ = prefs_.getBool("sell_on", false);
+    // Sell mode never survives a start, whatever caused the start. A clock
+    // once went to a customer with it still on, and then says 08:43 all day.
+    // So it is kept in RAM only. Firmware up to 26.12.20 stored it under
+    // "sell_on": the key is removed, which cures a clock that was shipped that
+    // way at its first start on this firmware, and leaves nothing to switch
+    // on again for an older firmware that might be installed later.
+    sellMode_ = false;
+    bool sellWasStored = false;
+    if (prefs_.isKey("sell_on")) {
+      sellWasStored = prefs_.getBool("sell_on", false);
+      prefs_.remove("sell_on");
+    }
     animateWords_ = prefs_.getBool("anim_on", false); // default OFF unless enabled via UI
     animationMode_ = WordAnimationMode::Classic; // Only Classic mode available
 
@@ -34,6 +45,9 @@ public:
       prefs_.remove("grid_id");
     }
     prefs_.end();
+    if (sellWasStored) {
+      logInfo("🛒 Sell time was still on when the clock started; switched off");
+    }
 
     // Update channel: persisted user choice wins. On first boot (no
     // stored value yet) derive the default from FIRMWARE_VERSION rather
@@ -100,11 +114,8 @@ public:
     markDirty();
   }
 
-  void setSellMode(bool on) {
-    if (sellMode_ == on) return;
-    sellMode_ = on;
-    markDirty();
-  }
+  // Not stored, see begin(): off again at the next start.
+  void setSellMode(bool on) { sellMode_ = on; }
 
   void setAnimateWords(bool on) {
     if (animateWords_ == on) return;
@@ -159,7 +170,6 @@ public:
     prefs_.begin("wc_display", false);
     // Batch write all settings
     prefs_.putUShort("his_sec", hetIsDurationSec_);
-    prefs_.putBool("sell_on", sellMode_);
     prefs_.putBool("anim_on", animateWords_);
     prefs_.putUChar("anim_mode", static_cast<uint8_t>(animationMode_));
     prefs_.putBool("auto_upd", autoUpdate_);
