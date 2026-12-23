@@ -93,14 +93,31 @@ TEST_F(DeviceCommandsTest, OversizedBodyIsRefused) {
 // does nothing at all, however well formed it is.
 TEST_F(DeviceCommandsTest, UnknownKindIsIgnored) {
     deviceCommandsHandleResponse(
-        "{\"commands\":[{\"id\":9,\"kind\":\"set_brightness\",\"args\":{\"value\":255}}]}");
+        "{\"commands\":[{\"id\":9,\"kind\":\"set_colour\",\"args\":{\"value\":255}}]}");
     EXPECT_EQ(LOG_LEVEL, LOG_LEVEL_ERROR);
     EXPECT_FALSE(deviceCommandsTestRebootArmed());
 }
 
-TEST_F(DeviceCommandsTest, AtMostSixCommandsAreApplied) {
-    // Seven commands, the seventh of which would arm a reboot. The portal hands
-    // over at most six, so the seventh must never be reached.
+// Brightness and sell mode became commandable on 2026-12-23. Everything else
+// the customer can see did not, and a well-formed command for it must stay a
+// no-op however plausible the name.
+TEST_F(DeviceCommandsTest, TheRestOfTheFaceIsStillNotCommandable) {
+    const char* kinds[] = {"set_colour", "set_color", "set_language", "set_dialect",
+                           "set_night_mode", "set_animation"};
+    for (const char* kind : kinds) {
+        String body = String("{\"commands\":[{\"id\":9,\"kind\":\"") + kind +
+                      "\",\"args\":{\"level\":200,\"enabled\":true,\"value\":\"x\"}}]}";
+        deviceCommandsHandleResponse(body);
+        EXPECT_EQ(deviceCommandsTestBrightness(), 64) << kind;
+        EXPECT_FALSE(deviceCommandsTestSellMode()) << kind;
+        EXPECT_TRUE(deviceCommandsTestAutoUpdate()) << kind;
+        EXPECT_EQ(LOG_LEVEL, LOG_LEVEL_ERROR) << kind;
+    }
+}
+
+TEST_F(DeviceCommandsTest, AtMostNineCommandsAreApplied) {
+    // Ten commands, the tenth of which would arm a reboot. The portal hands
+    // over at most nine, so the tenth must never be reached.
     deviceCommandsHandleResponse(
         "{\"commands\":["
         "{\"id\":1,\"kind\":\"nop_a\",\"args\":{}},"
@@ -109,8 +126,27 @@ TEST_F(DeviceCommandsTest, AtMostSixCommandsAreApplied) {
         "{\"id\":4,\"kind\":\"nop_d\",\"args\":{}},"
         "{\"id\":5,\"kind\":\"nop_e\",\"args\":{}},"
         "{\"id\":6,\"kind\":\"nop_f\",\"args\":{}},"
-        "{\"id\":7,\"kind\":\"reboot\",\"args\":{\"at\":\"now\"}}]}");
+        "{\"id\":7,\"kind\":\"nop_g\",\"args\":{}},"
+        "{\"id\":8,\"kind\":\"nop_h\",\"args\":{}},"
+        "{\"id\":9,\"kind\":\"nop_i\",\"args\":{}},"
+        "{\"id\":10,\"kind\":\"reboot\",\"args\":{\"at\":\"now\"}}]}");
     EXPECT_FALSE(deviceCommandsTestRebootArmed());
+}
+
+// And the ninth is still reached: the cap is nine, not eight.
+TEST_F(DeviceCommandsTest, TheNinthCommandIsStillApplied) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":["
+        "{\"id\":1,\"kind\":\"nop_a\",\"args\":{}},"
+        "{\"id\":2,\"kind\":\"nop_b\",\"args\":{}},"
+        "{\"id\":3,\"kind\":\"nop_c\",\"args\":{}},"
+        "{\"id\":4,\"kind\":\"nop_d\",\"args\":{}},"
+        "{\"id\":5,\"kind\":\"nop_e\",\"args\":{}},"
+        "{\"id\":6,\"kind\":\"nop_f\",\"args\":{}},"
+        "{\"id\":7,\"kind\":\"nop_g\",\"args\":{}},"
+        "{\"id\":8,\"kind\":\"nop_h\",\"args\":{}},"
+        "{\"id\":9,\"kind\":\"reboot\",\"args\":{\"at\":\"now\"}}]}");
+    EXPECT_TRUE(deviceCommandsTestRebootArmed());
 }
 
 // The cap has to clear the whitelist, or a clock with one pending command of
@@ -122,13 +158,19 @@ TEST_F(DeviceCommandsTest, OneOfEveryKindFitsInOneBeat) {
         "{\"id\":2,\"kind\":\"set_log_delete_on_boot\",\"args\":{\"enabled\":false}},"
         "{\"id\":3,\"kind\":\"set_log_retention_days\",\"args\":{\"days\":7}},"
         "{\"id\":4,\"kind\":\"set_update_channel\",\"args\":{\"channel\":\"early\"}},"
-        "{\"id\":5,\"kind\":\"reboot\",\"args\":{\"at\":\"04:00\"}}]}");
+        "{\"id\":5,\"kind\":\"reboot\",\"args\":{\"at\":\"04:00\"}},"
+        "{\"id\":6,\"kind\":\"set_brightness\",\"args\":{\"level\":120}},"
+        "{\"id\":7,\"kind\":\"set_auto_update\",\"args\":{\"enabled\":false}},"
+        "{\"id\":8,\"kind\":\"set_sell_mode\",\"args\":{\"enabled\":true}}]}");
 
     EXPECT_EQ(LOG_LEVEL, LOG_LEVEL_DEBUG);
     EXPECT_FALSE(getLogDeleteOnBoot());
     EXPECT_EQ(getLogRetentionDays(), 7u);
     EXPECT_EQ(deviceCommandsTestUpdateChannel(), String("early"));
     EXPECT_TRUE(deviceCommandsTestRebootArmed());
+    EXPECT_EQ(deviceCommandsTestBrightness(), 120);
+    EXPECT_FALSE(deviceCommandsTestAutoUpdate());
+    EXPECT_TRUE(deviceCommandsTestSellMode());
 }
 
 // --------------------------------------------------------- set_log_level
@@ -475,6 +517,233 @@ TEST_F(DeviceCommandsTest, DiagnoseABootProblemInOneBeat) {
 
     deviceCommandsTick(UP);
     EXPECT_EQ(deviceCommandsTestRestartCount(), 1);
+}
+
+// ---------------------------------------------------- set_brightness
+
+TEST_F(DeviceCommandsTest, SetBrightnessApplies) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":81,\"kind\":\"set_brightness\","
+        "\"args\":{\"level\":150}}]}");
+    EXPECT_EQ(deviceCommandsTestBrightness(), 150);
+}
+
+// The case this kind was added for: a clock left at 3 of 255, so dark that it
+// looks broken, raised again from a distance.
+TEST_F(DeviceCommandsTest, SetBrightnessRaisesAClockThatWasLeftNearlyDark) {
+    deviceCommandsTestSetBrightness(3);
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":82,\"kind\":\"set_brightness\","
+        "\"args\":{\"level\":96}}]}");
+    EXPECT_EQ(deviceCommandsTestBrightness(), 96);
+}
+
+TEST_F(DeviceCommandsTest, EveryLevelInRangeIsAccepted) {
+    const int levels[] = {0, 1, 3, 64, 127, 128, 254, 255};
+    for (int level : levels) {
+        deviceCommandsTestSetBrightness(77);
+        String body = String("{\"commands\":[{\"id\":81,"
+                             "\"kind\":\"set_brightness\",\"args\":{\"level\":")
+                      + level + "}}]}";
+        deviceCommandsHandleResponse(body);
+        EXPECT_EQ(deviceCommandsTestBrightness(), level) << level;
+    }
+}
+
+TEST_F(DeviceCommandsTest, SetBrightnessIsIdempotent) {
+    const char* body = "{\"commands\":[{\"id\":81,\"kind\":\"set_brightness\","
+                       "\"args\":{\"level\":200}}]}";
+    for (int i = 0; i < 20; i++) deviceCommandsHandleResponse(body);
+    EXPECT_EQ(deviceCommandsTestBrightness(), 200);
+}
+
+// Refused, not clamped and not guessed. A level the clock cannot show exactly
+// would never be reported back, so the command asking for it could never close.
+TEST_F(DeviceCommandsTest, UnusableBrightnessIsRefused) {
+    const char* bad[] = {"{\"level\":-1}",
+                         "{\"level\":256}",
+                         "{\"level\":1000}",
+                         "{\"level\":64.5}",
+                         "{\"level\":\"64\"}",
+                         "{\"level\":true}",
+                         "{\"level\":null}",
+                         "{}",
+                         "{\"value\":64}",
+                         "{\"brightness\":64}"};
+    for (const char* args : bad) {
+        deviceCommandsTestSetBrightness(40);
+        String body = String("{\"commands\":[{\"id\":81,"
+                             "\"kind\":\"set_brightness\",\"args\":")
+                      + args + "}]}";
+        deviceCommandsHandleResponse(body);
+        EXPECT_EQ(deviceCommandsTestBrightness(), 40) << args;
+    }
+}
+
+// A product may cap its brightness below 255 (MAX_BRIGHTNESS). The setter
+// clamps to that cap, which is exactly what must not happen here: asked for
+// 255, reporting 180, the command would wait for a value that never comes.
+TEST_F(DeviceCommandsTest, BrightnessAboveTheProductCapIsRefusedNotClamped) {
+    deviceCommandsTestSetMaxBrightness(180);
+    deviceCommandsTestSetBrightness(40);
+
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":81,\"kind\":\"set_brightness\","
+        "\"args\":{\"level\":255}}]}");
+    EXPECT_EQ(deviceCommandsTestBrightness(), 40);
+
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":81,\"kind\":\"set_brightness\","
+        "\"args\":{\"level\":181}}]}");
+    EXPECT_EQ(deviceCommandsTestBrightness(), 40);
+
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":81,\"kind\":\"set_brightness\","
+        "\"args\":{\"level\":180}}]}");
+    EXPECT_EQ(deviceCommandsTestBrightness(), 180);
+}
+
+// --------------------------------------------------- set_auto_update
+
+TEST_F(DeviceCommandsTest, SetAutoUpdateTurnsItOff) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":91,\"kind\":\"set_auto_update\","
+        "\"args\":{\"enabled\":false}}]}");
+    EXPECT_FALSE(deviceCommandsTestAutoUpdate());
+}
+
+// The direction the kind exists for: a unit that came back from the develop
+// channel with automatic updates switched off for good.
+TEST_F(DeviceCommandsTest, SetAutoUpdateTurnsItBackOn) {
+    deviceCommandsTestSetAutoUpdate(false);
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":92,\"kind\":\"set_auto_update\","
+        "\"args\":{\"enabled\":true}}]}");
+    EXPECT_TRUE(deviceCommandsTestAutoUpdate());
+}
+
+TEST_F(DeviceCommandsTest, SetAutoUpdateIsIdempotent) {
+    const char* body = "{\"commands\":[{\"id\":91,\"kind\":\"set_auto_update\","
+                       "\"args\":{\"enabled\":false}}]}";
+    for (int i = 0; i < 20; i++) deviceCommandsHandleResponse(body);
+    EXPECT_FALSE(deviceCommandsTestAutoUpdate());
+}
+
+TEST_F(DeviceCommandsTest, SetAutoUpdateNeedsARealBoolean) {
+    const char* bad[] = {"{}",
+                         "{\"enabled\":\"false\"}",
+                         "{\"enabled\":0}",
+                         "{\"enabled\":null}",
+                         "{\"value\":false}"};
+    for (const char* args : bad) {
+        deviceCommandsTestSetAutoUpdate(true);
+        String body = String("{\"commands\":[{\"id\":91,"
+                             "\"kind\":\"set_auto_update\",\"args\":")
+                      + args + "}]}";
+        deviceCommandsHandleResponse(body);
+        EXPECT_TRUE(deviceCommandsTestAutoUpdate()) << args;
+    }
+}
+
+// The develop channel forces automatic updates off at every start and the
+// update check ignores the setting there. Switching it on would report "on"
+// until the next restart and mean nothing, so it is refused; off is fine.
+TEST_F(DeviceCommandsTest, SetAutoUpdateOnIsRefusedOnTheDevelopChannel) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":71,\"kind\":\"set_update_channel\","
+        "\"args\":{\"channel\":\"develop\"}}]}");
+    deviceCommandsTestSetAutoUpdate(false);
+
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":92,\"kind\":\"set_auto_update\","
+        "\"args\":{\"enabled\":true}}]}");
+    EXPECT_FALSE(deviceCommandsTestAutoUpdate());
+
+    deviceCommandsTestSetAutoUpdate(true);
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":93,\"kind\":\"set_auto_update\","
+        "\"args\":{\"enabled\":false}}]}");
+    EXPECT_FALSE(deviceCommandsTestAutoUpdate());
+}
+
+// Back to stable and on again in one beat: the channel command comes first in
+// the array, so by the time set_auto_update is read the unit has left develop.
+TEST_F(DeviceCommandsTest, LeaveDevelopAndSwitchUpdatesBackOnInOneBeat) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":71,\"kind\":\"set_update_channel\","
+        "\"args\":{\"channel\":\"develop\"}}]}");
+    deviceCommandsTestSetAutoUpdate(false);
+
+    deviceCommandsHandleResponse(
+        "{\"commands\":["
+        "{\"id\":72,\"kind\":\"set_update_channel\",\"args\":{\"channel\":\"stable\"}},"
+        "{\"id\":92,\"kind\":\"set_auto_update\",\"args\":{\"enabled\":true}}]}");
+    EXPECT_EQ(deviceCommandsTestUpdateChannel(), String("stable"));
+    EXPECT_TRUE(deviceCommandsTestAutoUpdate());
+}
+
+// ----------------------------------------------------- set_sell_mode
+
+// The case this kind was added for: a clock shipped with the showroom time
+// still on, switched off without anybody having to touch it.
+TEST_F(DeviceCommandsTest, SetSellModeTurnsItOff) {
+    deviceCommandsTestSetSellMode(true);
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":95,\"kind\":\"set_sell_mode\","
+        "\"args\":{\"enabled\":false}}]}");
+    EXPECT_FALSE(deviceCommandsTestSellMode());
+}
+
+TEST_F(DeviceCommandsTest, SetSellModeTurnsItOn) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":96,\"kind\":\"set_sell_mode\","
+        "\"args\":{\"enabled\":true}}]}");
+    EXPECT_TRUE(deviceCommandsTestSellMode());
+}
+
+TEST_F(DeviceCommandsTest, SetSellModeIsIdempotent) {
+    const char* body = "{\"commands\":[{\"id\":96,\"kind\":\"set_sell_mode\","
+                       "\"args\":{\"enabled\":true}}]}";
+    for (int i = 0; i < 20; i++) deviceCommandsHandleResponse(body);
+    EXPECT_TRUE(deviceCommandsTestSellMode());
+}
+
+// A typo must not put a customer's clock on 08:43, nor take a showroom clock
+// off it.
+TEST_F(DeviceCommandsTest, SetSellModeNeedsARealBoolean) {
+    const char* bad[] = {"{}",
+                         "{\"enabled\":\"true\"}",
+                         "{\"enabled\":1}",
+                         "{\"enabled\":null}",
+                         "{\"value\":true}",
+                         "{\"state\":\"on\"}"};
+    for (bool start : {false, true}) {
+        for (const char* args : bad) {
+            deviceCommandsTestSetSellMode(start);
+            String body = String("{\"commands\":[{\"id\":96,"
+                                 "\"kind\":\"set_sell_mode\",\"args\":")
+                          + args + "}]}";
+            deviceCommandsHandleResponse(body);
+            EXPECT_EQ(deviceCommandsTestSellMode(), start) << args;
+        }
+    }
+}
+
+// The three new kinds leave everything the first five touch alone.
+TEST_F(DeviceCommandsTest, OwnerSettingCommandsLeaveTheDiagnosticStateAlone) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":["
+        "{\"id\":81,\"kind\":\"set_brightness\",\"args\":{\"level\":10}},"
+        "{\"id\":91,\"kind\":\"set_auto_update\",\"args\":{\"enabled\":false}},"
+        "{\"id\":96,\"kind\":\"set_sell_mode\",\"args\":{\"enabled\":true}}]}");
+
+    EXPECT_EQ(LOG_LEVEL, LOG_LEVEL_ERROR);
+    EXPECT_TRUE(getLogDeleteOnBoot());
+    EXPECT_EQ(getLogRetentionDays(), 1u);
+    EXPECT_EQ(deviceCommandsTestUpdateChannel(), String("stable"));
+    EXPECT_FALSE(deviceCommandsTestRebootArmed());
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestRestartCount(), 0);
 }
 
 // Nothing armed is the state on the overwhelming majority of ticks, and it has
