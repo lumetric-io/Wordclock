@@ -1,7 +1,7 @@
 #pragma once
 
 #define PRODUCT_ID "wordclock-logo-nl-55x50-v1"
-#define FIRMWARE_VERSION "logo-nl-55x50-v1-26.12.20-rc.1"
+#define FIRMWARE_VERSION "logo-nl-55x50-v1-26.12.24"
 #define UI_VERSION "ui-logo-nl-55x50-v1-26.8.28"
 #define PRODUCT_VARIANT_LOGO 1
 #define DATA_PIN 4
