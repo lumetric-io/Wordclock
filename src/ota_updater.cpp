@@ -24,6 +24,8 @@ String getUiVersion() {
 }
 
 void checkForFirmwareUpdate() {}
+void checkForFirmwareUpdateRemote() {}
+bool updateCheckReportsBack() { return false; }
 
 bool installProductFirmware(const String&, const String&) { return false; }
 bool listAvailableChannels(const String&, std::vector<ChannelTarget>& out) { out.clear(); return false; }
@@ -54,6 +56,9 @@ void syncUiFilesFromConfiguredVersion() {}
 #include "display_settings.h"
 #include "grid_layout.h"
 #include "system_utils.h"
+#ifndef WORDCLOCK_BOOTSTRAP
+#include "update_status.h"
+#endif
 #if SUPPORT_OTA_V2
 #include <mbedtls/sha256.h>
 #include "ota_pubkeys.h"
@@ -895,6 +900,12 @@ static void checkForFirmwareUpdateLegacy() {
 // grid_layout (debug log only). Excluded from the bootstrap build because
 // bootstrap doesn't link those singletons.
 #if SUPPORT_OTA_V2
+// How the check that is running ends, for update_status.h. It starts as Failed
+// in checkForFirmwareUpdate() and only the ways out that reached a verdict say
+// otherwise, so a return added later reports a failure until somebody decides
+// what it is, never a clean bill.
+static UpdateCheckResult g_checkResult = UpdateCheckResult::Failed;
+
 static void checkForFirmwareUpdateV2() {
   logInfo("🔍 Checking for new firmware...");
   ledEventPulse(LedEvent::FirmwareCheck);
@@ -920,6 +931,7 @@ static void checkForFirmwareUpdateV2() {
     ledEventStop(LedEvent::FirmwareAvailable);
     displaySettings.clearChannelSwitch();
     displaySettings.flush();
+    g_checkResult = UpdateCheckResult::Current;
     return;
   }
 
@@ -933,10 +945,16 @@ static void checkForFirmwareUpdateV2() {
   }
 
   // Filesystem first, as before: new firmware should not come up on an old UI.
+  // fsResult is what this half amounts to when the firmware half turns out to
+  // have nothing to do: an unreadable manifest or a failed install must not be
+  // reported as "current" because the firmware happened to be up to date.
+  UpdateCheckResult fsResult = UpdateCheckResult::Current;
   bool fsUpdated = false;
   if (!fsManifestUrl.isEmpty()) {
     otaverify::Manifest fs;
-    if (otaFetchManifest(*client, fsManifestUrl, PRODUCT_ID, otaverify::Kind::Filesystem, fs)) {
+    if (!otaFetchManifest(*client, fsManifestUrl, PRODUCT_ID, otaverify::Kind::Filesystem, fs)) {
+      fsResult = UpdateCheckResult::Failed;
+    } else {
       const String currentFsVersion = readFsImageVersion();
       if (currentFsVersion == fs.version) {
         logInfo("✅ Filesystem already latest (" + currentFsVersion + ")");
@@ -955,12 +973,14 @@ static void checkForFirmwareUpdateV2() {
                  String(FsUpdateGuard::attempts(fs.version)) +
                  " times and still does not read back. Not trying again until a new "
                  "version is published or an update is requested by hand.");
+        fsResult = UpdateCheckResult::Blocked;
       } else {
         logInfo(String("⬇️ Updating filesystem (") + fs.version + ")...");
         FsUpdateGuard::recordAttempt(fs.version);
         bool touched = true;
         fsUpdated = otaInstallFilesystem(*client, fs, &touched);
         if (!touched) FsUpdateGuard::forgetAttempt(fs.version);
+        if (!fsUpdated) fsResult = UpdateCheckResult::Failed;
       }
     }
   }
@@ -977,6 +997,7 @@ static void checkForFirmwareUpdateV2() {
       delay(500);
       safeRestart();
     }
+    g_checkResult = fsResult;
     return;
   }
 
@@ -1000,6 +1021,7 @@ static void checkForFirmwareUpdateV2() {
       delay(500);
       safeRestart();
     }
+    g_checkResult = fsResult;
     return;
   }
 
@@ -1030,14 +1052,28 @@ static void checkForFirmwareUpdateV2() {
 // Bootstrap firmware never auto-checks for updates; provisioning is driven
 // by installProductFirmware() called from the operator's product picker.
 void checkForFirmwareUpdate() {}
+void checkForFirmwareUpdateRemote() {}
+bool updateCheckReportsBack() { return false; }
 #else
 void checkForFirmwareUpdate() {
 #if SUPPORT_OTA_V2
+  // Reported however it was started, see update_status.h. A check that
+  // installs something restarts from inside and never gets here, which is
+  // right: the next beat then shows the new version instead.
+  g_checkResult = UpdateCheckResult::Failed;
   checkForFirmwareUpdateV2();
+  noteUpdateCheck(g_checkResult);
 #else
   checkForFirmwareUpdateLegacy();
 #endif
 }
+
+// See ota_updater.h. On this line the only give-up rule is the one for the
+// filesystem, and it is the callers asking at the clock that lift it, so the
+// check from a distance is simply the check.
+void checkForFirmwareUpdateRemote() { checkForFirmwareUpdate(); }
+
+bool updateCheckReportsBack() { return SUPPORT_OTA_V2 != 0; }
 #endif
 
 // ─────────────────────────────────────────────────────────────────────
