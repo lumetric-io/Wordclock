@@ -459,15 +459,15 @@ ever sends more than a plain time request, those two texts have to follow
 (`chronolett-website/CLAUDE.md` in the lumetric repo, "What the clock talks
 to").
 
-## Fleet commands for brightness, automatic updates and sell mode: on early, brightness tried on a clock
+## Fleet commands for brightness, automatic updates and sell mode: 50x50 on stable, 80x40 on early
 
 Surfaced 2026-12-23. Ron asked for three settings to be steerable from the
 fleet portal: brightness, automatic updates on or off, and sell mode on or off.
 The reason was a clock that reached a customer with sell mode still on and a
 customer clock sitting at brightness 3 of 255, with nothing to be done about
 either from a distance. The portal half went live that day. The firmware half
-was parked the same evening and released to `early` on 2026-12-24, on Ron's
-word both times.
+was parked the same evening and released to `early` on 2026-12-24, and for
+the 50x50 to `stable` that same evening, on Ron's word each time.
 
 **What is live.** In the `lumetric` repo, `portal/sql/034` and `035`, the
 heartbeat route and the command console (P4.16): the kinds `set_brightness`,
@@ -485,14 +485,23 @@ moved to `gen2/early` that day and took the release, and two
 firmware drops such a command; it expires after six hours and turns up in the
 daily fleet brief, and the console warns before it is issued.
 
+That evening the same code went to `stable` of the 50x50's `gen2` track as
+`nextgen-50x50-26.12.24`, with only the version line changed. By then four
+50x50 clocks followed `gen2/early`, Ron's own and three that belong to
+customers, and all four were moved to `stable` from the console the same
+evening, to take the release at their next check. The 80x40 has no `stable`
+release of this code: its `early` offers rc.1 and its `stable` still offers
+26.12.23.
+
 **What is left, in this order.**
 
 1. Try the other two kinds on a real clock from the console.
    `set_auto_update` and `set_sell_mode` have only run in native tests, and
-   nothing has been seen on an 80x40. The clock has to follow `early` and its
-   beat has to carry `sellMode`: the portal offers the three kinds only then.
-2. `stable`, on Ron's word. Other products (mini, 30x30, the logo clocks, the
-   legacy line) are not planned.
+   nothing has been seen on an 80x40. The clock's beat has to carry
+   `sellMode`: the portal offers the three kinds only then. A 50x50 on
+   `26.12.24` does, an 80x40 only while it follows `early`.
+2. `stable` for the 80x40, on Ron's word. Other products (mini, 30x30, the
+   logo clocks, the legacy line) are not planned.
 
 **Keep together.** The portal takes a beat that carries `sellMode` as proof
 that the firmware knows the three kinds. The field and the kinds therefore
@@ -536,11 +545,15 @@ production schema. Not applied on the VPS. Design and rules:
    Which repo goes first is not a safety matter here: the portal ignores the
    two fields until then, and a clock whose beat lacks them is never handed
    the command.
-2. A release to `early` from the two local branches, on Ron's word.
+2. A release to `early` from the two local branches, on Ron's word. The
+   50x50 branch is one commit behind its line since the line took the version
+   bump to `26.12.24`, so the port has to be moved onto it first. And since
+   the evening of 2026-12-24 no known 50x50 clock follows `gen2/early`: a
+   release there reaches a clock only once one is moved to that channel.
 3. Try it on a real clock: issue it from the console and watch it close.
    Nothing of this has run on hardware. The handler and the report have only
    run in native tests, the server half only on the builder.
-4. `stable`, on Ron's word, together with the three kinds above.
+4. `stable`, on Ron's word.
 
 **Keep together.** The portal hands `check_update` only to a clock whose beat
 carries `updateCheck`. The field and the kind ship in the same firmware.
