@@ -24,6 +24,8 @@ String getUiVersion() {
 }
 
 void checkForFirmwareUpdate(bool) {}
+void checkForFirmwareUpdateRemote() {}
+bool updateCheckReportsBack() { return false; }
 void finishStagedFilesystem() {}
 void updateQuietBegin() {}
 void updateQuietEnd() {}
@@ -66,6 +68,7 @@ void syncUiFilesFromConfiguredVersion() {}
 #include "system_utils.h"
 #ifndef WORDCLOCK_BOOTSTRAP
 #include "network.h"
+#include "update_status.h"
 #endif
 
 static const char* FS_IMAGE_VERSION_FILE = "/.fs_image_version";
@@ -1279,6 +1282,12 @@ struct InterruptedUpdateCount {
   }
 };
 
+// How the check that is running ends, for update_status.h. It starts as Failed
+// in checkForFirmwareUpdate() and only the ways out that reached a verdict say
+// otherwise, so a return added later reports a failure until somebody decides
+// what it is, never a clean bill.
+static UpdateCheckResult g_checkResult = UpdateCheckResult::Failed;
+
 static void checkForFirmwareUpdateV2(bool atBoot) {
   logInfo("🔍 Checking for new firmware...");
   ledEventPulse(LedEvent::FirmwareCheck);
@@ -1300,6 +1309,7 @@ static void checkForFirmwareUpdateV2(bool atBoot) {
 #if SUPPORT_OTA_V2 == 0
     syncFilesFromManifest();
 #endif
+    g_checkResult = UpdateCheckResult::Current;
     return;
   }
 
@@ -1318,14 +1328,22 @@ static void checkForFirmwareUpdateV2(bool atBoot) {
   if (atBoot && interrupted >= MAX_INTERRUPTED_UPDATES) {
     logError(String("❌ Update to ") + remoteVersion + " was interrupted " + interrupted +
              " times, not trying again at startup. Check the charger and use a short USB cable");
+    g_checkResult = UpdateCheckResult::Blocked;
     return;
   }
   InterruptedUpdateCount count(remoteVersion, interrupted);
 
+  // fsResult is what the filesystem half amounts to when the firmware half
+  // turns out to have nothing to do: an unreadable manifest or a failed install
+  // must not be reported as "current" because the firmware happened to be up
+  // to date.
+  UpdateCheckResult fsResult = UpdateCheckResult::Current;
   bool fsUpdated = false;
   if (!fsManifestUrl.isEmpty()) {
     JsonDocument fsDoc;
-    if (fetchOta2Artifact(fsDoc, *client, fsManifestUrl)) {
+    if (!fetchOta2Artifact(fsDoc, *client, fsManifestUrl)) {
+      fsResult = UpdateCheckResult::Failed;
+    } else {
       const String fsType = fsDoc["fs"] | "";
       const String fsVersion = fsDoc["version"] | "";
       const int fsSize = fsDoc["filesize"] | 0;
@@ -1333,8 +1351,10 @@ static void checkForFirmwareUpdateV2(bool atBoot) {
 
       if (fsType != "littlefs") {
         logWarn("⚠️ FS manifest fs type not supported: " + fsType);
+        fsResult = UpdateCheckResult::Failed;
       } else if (fsUrl.isEmpty()) {
         logError("❌ FS manifest URL missing");
+        fsResult = UpdateCheckResult::Failed;
       } else {
         const FsInstall need =
             fsInstallNeeded(fsVersion, readFsImageVersion(), readOtaNvs(NVS_FS_VERIFIED),
@@ -1350,6 +1370,7 @@ static void checkForFirmwareUpdateV2(bool atBoot) {
                   fsVersion + ")...");
           count.begin();
           fsUpdated = installFilesystem(fsUrl, fsSize, fsDoc["sha256"] | "", fsVersion, *client);
+          if (!fsUpdated) fsResult = UpdateCheckResult::Failed;
         }
       }
     }
@@ -1369,6 +1390,7 @@ static void checkForFirmwareUpdateV2(bool atBoot) {
       syncFilesFromManifest();
 #endif
     }
+    g_checkResult = fsResult;
     return;
   }
 
@@ -1413,15 +1435,29 @@ static void checkForFirmwareUpdateV2(bool atBoot) {
 // Bootstrap firmware never auto-checks for updates; provisioning is driven
 // by installProductFirmware() called from the operator's product picker.
 void checkForFirmwareUpdate(bool) {}
+void checkForFirmwareUpdateRemote() {}
+bool updateCheckReportsBack() { return false; }
 void finishStagedFilesystem() {}
 #else
 void checkForFirmwareUpdate(bool atBoot) {
 #if SUPPORT_OTA_V2
+  // Reported however it was started, see update_status.h. A check that
+  // installs something restarts from inside and never gets here, which is
+  // right: the next beat then shows the new version instead.
+  g_checkResult = UpdateCheckResult::Failed;
   checkForFirmwareUpdateV2(atBoot);
+  noteUpdateCheck(g_checkResult);
 #else
   checkForFirmwareUpdateLegacy();
 #endif
 }
+
+// See ota_updater.h. The check from a distance runs under the rule of the
+// check at startup: a version whose update was interrupted too often is not
+// tried again, and the check then ends as Blocked.
+void checkForFirmwareUpdateRemote() { checkForFirmwareUpdate(true); }
+
+bool updateCheckReportsBack() { return SUPPORT_OTA_V2 != 0; }
 #endif
 
 // ─────────────────────────────────────────────────────────────────────
