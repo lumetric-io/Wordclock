@@ -459,51 +459,50 @@ ever sends more than a plain time request, those two texts have to follow
 (`chronolett-website/CLAUDE.md` in the lumetric repo, "What the clock talks
 to").
 
-## Fleet commands for brightness, automatic updates and sell mode: firmware not released
+## Fleet commands for brightness, automatic updates and sell mode: on early, not yet tried on a clock
 
 Surfaced 2026-12-23. Ron asked for three settings to be steerable from the
 fleet portal: brightness, automatic updates on or off, and sell mode on or off.
 The reason was a clock that reached a customer with sell mode still on and a
 customer clock sitting at brightness 3 of 255, with nothing to be done about
 either from a distance. The portal half went live that day. The firmware half
-is written and tested, and parked on Ron's word the same evening: not merged,
-on no channel.
+was parked the same evening and released to `early` on 2026-12-24, on Ron's
+word both times.
 
 **What is live.** In the `lumetric` repo, `portal/sql/034` and `035`, the
 heartbeat route and the command console (P4.16): the kinds `set_brightness`,
 `set_auto_update` and `set_sell_mode`, and the heartbeat column `sell_mode`.
-No clock executes them yet. A command sent to today's firmware is dropped by
-the clock, expires after six hours and turns up in the daily fleet brief; the
-console warns before it is issued. Design and rules: `docs/clock-commands.md`
-over there.
+Design and rules: `docs/clock-commands.md` over there.
 
-**What is parked.** Local branch `feat/fleet-owner-settings`, one commit on top
-of `develop`. Like every feature branch it is not pushed, so it exists only in
-the checkout on CT 101. It adds three handlers to `src/device_commands.cpp`,
-the `sellMode` heartbeat field, the command cap from 6 to 9, and the tests.
-All 370 native tests pass and `nextgen-50x50` and `nextgen-80x40` build. A
-trial cherry-pick onto both release lines (`fix/led-current-limit-26.08.27`
-and `fix/ota-staged-update-80x40`) applied without conflict, passed the
-command tests and built; the trial was thrown away afterwards.
+In this repo the firmware half is merged into `develop`: three handlers in
+`src/device_commands.cpp`, the `sellMode` heartbeat field, the command cap
+from 6 to 9, and the tests. It is cherry-picked onto both release lines
+(`fix/led-current-limit-26.08.27` and `fix/ota-staged-update-80x40`) and
+published as `26.12.24-rc.1` on `early`: `nextgen-50x50` on its `gen2`
+track, `nextgen-80x40` on the plain one. No clock followed either channel
+that day, so nothing runs it until a clock is moved there. Every other
+firmware drops such a command; it expires after six hours and turns up in the
+daily fleet brief, and the console warns before it is issued.
 
 **What is left, in this order.**
 
-1. Merge the branch into `develop`. In the same merge, rewrite the paragraph in
-   `CLAUDE.md` that says "Five kinds" and "nothing the customer can see is
-   commandable": it becomes eight kinds, and that line moved for brightness and
-   sell mode. Colour, language, dialect and night mode stay out. Until the
-   merge the paragraph is correct for what `develop` contains.
-2. Cherry-pick onto the two release lines and release to `early` first: 50x50
-   on its `gen2` track, 80x40 on the plain one.
-3. Try all three kinds on a real clock from the console. This has never been
+1. Try all three kinds on a real clock from the console. This has never been
    done: the handlers have only run in native tests, and the console forms have
-   only been served, not clicked through in a browser.
-4. `stable`, on Ron's word. Other products (mini, 30x30, the logo clocks, the
+   only been served, not clicked through in a browser. Move one clock to
+   `early`, wait for a beat that carries `sellMode` (the portal offers the
+   three kinds only then), issue each kind and watch it close on the next beat.
+2. `stable`, on Ron's word. Other products (mini, 30x30, the logo clocks, the
    legacy line) are not planned.
 
 **Keep together.** The portal takes a beat that carries `sellMode` as proof
 that the firmware knows the three kinds. The field and the kinds therefore
 ship in the same firmware, on every product line that gets them.
+
+**CLAUDE.md.** The paragraph about the command kinds was rewritten on
+2026-12-24: eight kinds, and the line "nothing the customer can see is
+commandable" moved for brightness and sell mode. That file is not tracked
+(`.gitignore` covers `*.md`), so the rewrite exists only in the checkout on
+CT 101 and is not part of any merge.
 
 **Not decided.** Whether a clock that reports sell mode on should raise a
 finding in the fleet watch. Today nothing alerts on it; the overview only
