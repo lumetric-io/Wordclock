@@ -7,6 +7,21 @@
 void checkForFirmwareUpdate();
 String getUiVersion();
 
+// The same check, for a trigger from a distance: the fleet command
+// check_update (device_commands.h). It differs from a check asked for at the
+// clock in one way only. The web UI and MQTT first hand a filesystem version
+// the clock had given up on a fresh set of attempts (fs_update_guard.h); this
+// one leaves every give-up rule in force, as the check at startup does,
+// because nobody is at the clock to see an attempt fail.
+void checkForFirmwareUpdateRemote();
+
+// Whether this build's update check tells update_status.h how it ended. The
+// heartbeat carries `updateCheck` only then, and check_update is refused
+// otherwise: a command whose check never reports could never close. True for
+// the per-device V2 check, false for bootstrap, for the old V1 path and for a
+// build without OTA.
+bool updateCheckReportsBack();
+
 // Bootstrap-only OTA primitives (used by the nextgen-bootstrap firmware on
 // first-flash provisioning). No-ops when OTA is disabled at compile time.
 

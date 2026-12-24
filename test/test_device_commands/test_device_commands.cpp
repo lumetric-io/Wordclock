@@ -115,9 +115,27 @@ TEST_F(DeviceCommandsTest, TheRestOfTheFaceIsStillNotCommandable) {
     }
 }
 
-TEST_F(DeviceCommandsTest, AtMostNineCommandsAreApplied) {
-    // Ten commands, the tenth of which would arm a reboot. The portal hands
-    // over at most nine, so the tenth must never be reached.
+TEST_F(DeviceCommandsTest, AtMostTenCommandsAreApplied) {
+    // Eleven commands, the eleventh of which would arm a reboot. The portal
+    // hands over at most ten, so the eleventh must never be reached.
+    deviceCommandsHandleResponse(
+        "{\"commands\":["
+        "{\"id\":1,\"kind\":\"nop_a\",\"args\":{}},"
+        "{\"id\":2,\"kind\":\"nop_b\",\"args\":{}},"
+        "{\"id\":3,\"kind\":\"nop_c\",\"args\":{}},"
+        "{\"id\":4,\"kind\":\"nop_d\",\"args\":{}},"
+        "{\"id\":5,\"kind\":\"nop_e\",\"args\":{}},"
+        "{\"id\":6,\"kind\":\"nop_f\",\"args\":{}},"
+        "{\"id\":7,\"kind\":\"nop_g\",\"args\":{}},"
+        "{\"id\":8,\"kind\":\"nop_h\",\"args\":{}},"
+        "{\"id\":9,\"kind\":\"nop_i\",\"args\":{}},"
+        "{\"id\":10,\"kind\":\"nop_j\",\"args\":{}},"
+        "{\"id\":11,\"kind\":\"reboot\",\"args\":{\"at\":\"now\"}}]}");
+    EXPECT_FALSE(deviceCommandsTestRebootArmed());
+}
+
+// And the tenth is still reached: the cap is ten, not nine.
+TEST_F(DeviceCommandsTest, TheTenthCommandIsStillApplied) {
     deviceCommandsHandleResponse(
         "{\"commands\":["
         "{\"id\":1,\"kind\":\"nop_a\",\"args\":{}},"
@@ -130,22 +148,6 @@ TEST_F(DeviceCommandsTest, AtMostNineCommandsAreApplied) {
         "{\"id\":8,\"kind\":\"nop_h\",\"args\":{}},"
         "{\"id\":9,\"kind\":\"nop_i\",\"args\":{}},"
         "{\"id\":10,\"kind\":\"reboot\",\"args\":{\"at\":\"now\"}}]}");
-    EXPECT_FALSE(deviceCommandsTestRebootArmed());
-}
-
-// And the ninth is still reached: the cap is nine, not eight.
-TEST_F(DeviceCommandsTest, TheNinthCommandIsStillApplied) {
-    deviceCommandsHandleResponse(
-        "{\"commands\":["
-        "{\"id\":1,\"kind\":\"nop_a\",\"args\":{}},"
-        "{\"id\":2,\"kind\":\"nop_b\",\"args\":{}},"
-        "{\"id\":3,\"kind\":\"nop_c\",\"args\":{}},"
-        "{\"id\":4,\"kind\":\"nop_d\",\"args\":{}},"
-        "{\"id\":5,\"kind\":\"nop_e\",\"args\":{}},"
-        "{\"id\":6,\"kind\":\"nop_f\",\"args\":{}},"
-        "{\"id\":7,\"kind\":\"nop_g\",\"args\":{}},"
-        "{\"id\":8,\"kind\":\"nop_h\",\"args\":{}},"
-        "{\"id\":9,\"kind\":\"reboot\",\"args\":{\"at\":\"now\"}}]}");
     EXPECT_TRUE(deviceCommandsTestRebootArmed());
 }
 
@@ -161,7 +163,9 @@ TEST_F(DeviceCommandsTest, OneOfEveryKindFitsInOneBeat) {
         "{\"id\":5,\"kind\":\"reboot\",\"args\":{\"at\":\"04:00\"}},"
         "{\"id\":6,\"kind\":\"set_brightness\",\"args\":{\"level\":120}},"
         "{\"id\":7,\"kind\":\"set_auto_update\",\"args\":{\"enabled\":false}},"
-        "{\"id\":8,\"kind\":\"set_sell_mode\",\"args\":{\"enabled\":true}}]}");
+        "{\"id\":8,\"kind\":\"set_sell_mode\",\"args\":{\"enabled\":true}},"
+        "{\"id\":9,\"kind\":\"check_update\",\"args\":{}},"
+        "{\"id\":10,\"kind\":\"noop\",\"args\":{}}]}");
 
     EXPECT_EQ(LOG_LEVEL, LOG_LEVEL_DEBUG);
     EXPECT_FALSE(getLogDeleteOnBoot());
@@ -171,6 +175,7 @@ TEST_F(DeviceCommandsTest, OneOfEveryKindFitsInOneBeat) {
     EXPECT_EQ(deviceCommandsTestBrightness(), 120);
     EXPECT_FALSE(deviceCommandsTestAutoUpdate());
     EXPECT_TRUE(deviceCommandsTestSellMode());
+    EXPECT_TRUE(deviceCommandsTestUpdateCheckPending());
 }
 
 // --------------------------------------------------------- set_log_level
@@ -746,12 +751,211 @@ TEST_F(DeviceCommandsTest, OwnerSettingCommandsLeaveTheDiagnosticStateAlone) {
     EXPECT_EQ(deviceCommandsTestRestartCount(), 0);
 }
 
+// ----------------------------------------------------------- check_update
+
+// Handed over, and run on the next pass of loop(), not inside the heartbeat.
+TEST_F(DeviceCommandsTest, CheckUpdateRunsOnTheNextTick) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":101,\"kind\":\"check_update\",\"args\":{}}]}");
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 0);
+    EXPECT_TRUE(deviceCommandsTestUpdateCheckPending());
+
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+    EXPECT_FALSE(deviceCommandsTestUpdateCheckPending());
+
+    // And once: the ticks after it find nothing to do.
+    for (int i = 1; i < 100; i++) deviceCommandsTick(UP + i);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+}
+
+// Unlike the reboot there is no uptime guard: a clock that has just started
+// may check at once. The loop such a guard would break is broken by the
+// portal, which closes the command on the restart.
+TEST_F(DeviceCommandsTest, CheckUpdateDoesNotWaitForUptime) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":102,\"kind\":\"check_update\",\"args\":{}}]}");
+    deviceCommandsTick(40UL * 1000UL);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+}
+
+// There is nothing to choose, so whatever comes as args is ignored, and a
+// command without args at all is the same command.
+TEST_F(DeviceCommandsTest, CheckUpdateTakesNoArguments) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":103,\"kind\":\"check_update\"}]}");
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":104,\"kind\":\"check_update\","
+        "\"args\":{\"channel\":\"develop\",\"force\":true}}]}");
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 2);
+    EXPECT_EQ(deviceCommandsTestUpdateChannel(), String("stable"));
+}
+
+// The idempotence rule. The same command handed over again, before its check
+// could run or after it has, is one check.
+TEST_F(DeviceCommandsTest, TheSameCheckUpdateHandedOverAgainIsOneCheck) {
+    const char* body =
+        "{\"commands\":[{\"id\":105,\"kind\":\"check_update\",\"args\":{}}]}";
+
+    deviceCommandsHandleResponse(body);
+    deviceCommandsHandleResponse(body);
+    deviceCommandsHandleResponse(body);
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+
+    for (int beat = 0; beat < 20; beat++) {
+        deviceCommandsHandleResponse(body);
+        deviceCommandsTick(UP + beat);
+    }
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+    EXPECT_FALSE(deviceCommandsTestUpdateCheckPending());
+}
+
+// A new command is a new check: the operator asked again.
+TEST_F(DeviceCommandsTest, ANewCheckUpdateCommandChecksAgain) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":106,\"kind\":\"check_update\",\"args\":{}}]}");
+    deviceCommandsTick(UP);
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":107,\"kind\":\"check_update\",\"args\":{}}]}");
+    deviceCommandsTick(UP + 1);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 2);
+}
+
+// Two commands before the check could run are still one check: the second
+// superseded the first on the portal and one look at the channel serves both.
+TEST_F(DeviceCommandsTest, TwoCheckUpdatesBeforeTheCheckRanAreOneCheck) {
+    deviceCommandsTestSetUpdateCheckPossible(false);
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":108,\"kind\":\"check_update\",\"args\":{}}]}");
+    deviceCommandsTick(UP);
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":109,\"kind\":\"check_update\",\"args\":{}}]}");
+    deviceCommandsTick(UP + 1);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 0);
+
+    deviceCommandsTestSetUpdateCheckPossible(true);
+    deviceCommandsTick(UP + 2);
+    deviceCommandsTick(UP + 3);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+}
+
+// An id of 0 is what a command without an id parses to. It is still a command,
+// and it is still only one check however often it is handed over.
+TEST_F(DeviceCommandsTest, CheckUpdateWithoutAnIdStillRunsOnce) {
+    const char* body = "{\"commands\":[{\"kind\":\"check_update\"}]}";
+    deviceCommandsHandleResponse(body);
+    deviceCommandsTick(UP);
+    deviceCommandsHandleResponse(body);
+    deviceCommandsTick(UP + 1);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+}
+
+// No network, or another check already under way: the request waits in
+// deviceCommandsTick() and runs once when it can.
+TEST_F(DeviceCommandsTest, CheckUpdateWaitsUntilACheckCanRun) {
+    deviceCommandsTestSetUpdateCheckPossible(false);
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":110,\"kind\":\"check_update\",\"args\":{}}]}");
+    for (int i = 0; i < 500; i++) deviceCommandsTick(UP + i);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 0);
+    EXPECT_TRUE(deviceCommandsTestUpdateCheckPending());
+
+    deviceCommandsTestSetUpdateCheckPossible(true);
+    for (int i = 500; i < 1000; i++) deviceCommandsTick(UP + i);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+    EXPECT_FALSE(deviceCommandsTestUpdateCheckPending());
+}
+
+// A build whose check cannot report how it ended must not accept the command:
+// it could never close. Nothing is left pending either.
+TEST_F(DeviceCommandsTest, CheckUpdateIsRefusedWhereTheCheckCannotReport) {
+    deviceCommandsTestSetUpdateCheckSupported(false);
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":111,\"kind\":\"check_update\",\"args\":{}}]}");
+    EXPECT_FALSE(deviceCommandsTestUpdateCheckPending());
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 0);
+}
+
+// The pair this kind exists for: move a clock to early and have it look at
+// once, in one beat. The check has to see the new channel, in whichever order
+// the two commands sit in the response.
+TEST_F(DeviceCommandsTest, MoveToEarlyAndCheckInOneBeat) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":["
+        "{\"id\":112,\"kind\":\"set_update_channel\",\"args\":{\"channel\":\"early\"}},"
+        "{\"id\":113,\"kind\":\"check_update\",\"args\":{}}]}");
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckChannel(), String("early"));
+}
+
+TEST_F(DeviceCommandsTest, CheckFirstAndMoveToEarlyStillChecksEarly) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":["
+        "{\"id\":114,\"kind\":\"check_update\",\"args\":{}},"
+        "{\"id\":115,\"kind\":\"set_update_channel\",\"args\":{\"channel\":\"early\"}}]}");
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckChannel(), String("early"));
+}
+
+// With a reboot due on the same pass the check goes first: had the reboot gone
+// first, the check would have been lost with the RAM it waited in.
+TEST_F(DeviceCommandsTest, CheckUpdateRunsBeforeARebootDueOnTheSamePass) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":["
+        "{\"id\":116,\"kind\":\"reboot\",\"args\":{\"at\":\"now\"}},"
+        "{\"id\":117,\"kind\":\"check_update\",\"args\":{}}]}");
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+    EXPECT_EQ(deviceCommandsTestRestartCount(), 1);
+}
+
+// It changes no setting: an update check is not a way to move a channel, the
+// brightness or anything else.
+TEST_F(DeviceCommandsTest, CheckUpdateLeavesEverySettingAlone) {
+    deviceCommandsHandleResponse(
+        "{\"commands\":[{\"id\":118,\"kind\":\"check_update\",\"args\":{}}]}");
+    deviceCommandsTick(UP);
+
+    EXPECT_EQ(LOG_LEVEL, LOG_LEVEL_ERROR);
+    EXPECT_TRUE(getLogDeleteOnBoot());
+    EXPECT_EQ(getLogRetentionDays(), 1u);
+    EXPECT_EQ(deviceCommandsTestUpdateChannel(), String("stable"));
+    EXPECT_EQ(deviceCommandsTestBrightness(), 64);
+    EXPECT_TRUE(deviceCommandsTestAutoUpdate());
+    EXPECT_FALSE(deviceCommandsTestSellMode());
+    EXPECT_FALSE(deviceCommandsTestRebootArmed());
+    EXPECT_EQ(deviceCommandsTestRestartCount(), 0);
+}
+
+// It runs with automatic updates off, as the button in the web UI does. On the
+// develop channel they are never on, and that is where it is wanted most.
+TEST_F(DeviceCommandsTest, CheckUpdateRunsWithAutomaticUpdatesOff) {
+    deviceCommandsTestSetAutoUpdate(false);
+    deviceCommandsHandleResponse(
+        "{\"commands\":["
+        "{\"id\":119,\"kind\":\"set_update_channel\",\"args\":{\"channel\":\"develop\"}},"
+        "{\"id\":120,\"kind\":\"check_update\",\"args\":{}}]}");
+    deviceCommandsTick(UP);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 1);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckChannel(), String("develop"));
+    EXPECT_FALSE(deviceCommandsTestAutoUpdate());
+}
+
 // Nothing armed is the state on the overwhelming majority of ticks, and it has
 // to cost nothing and do nothing.
 TEST_F(DeviceCommandsTest, TickWithoutACommandIsInert) {
     deviceCommandsTestSetLocalTime(true, 4, 0);
     for (int i = 0; i < 1000; i++) deviceCommandsTick(UP + i);
     EXPECT_EQ(deviceCommandsTestRestartCount(), 0);
+    EXPECT_EQ(deviceCommandsTestUpdateCheckCount(), 0);
 }
 
 }  // namespace

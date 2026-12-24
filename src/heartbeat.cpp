@@ -19,6 +19,7 @@
 #include "night_mode.h"
 #include "ota_updater.h"
 #include "secrets.h"
+#include "update_status.h"
 
 // Retry interval after failure (5 minutes)
 #define HEARTBEAT_RETRY_INTERVAL_MS (5 * 60 * 1000UL)
@@ -240,6 +241,22 @@ bool sendHeartbeat() {
   // registry uses this to tell "updates switched off" from "cannot reach the
   // OTA host" when a release is not landing. See portal/sql/026.
   req["autoUpdate"] = displaySettings.getAutoUpdate();
+  // How the last update check ended and how many seconds ago, whoever started
+  // it (update_status.h). The two fields above say what this clock is supposed
+  // to do about updates; these say what happened when it tried. "failed" beat
+  // after beat is a clock that cannot reach the OTA host, "blocked" one that
+  // gave up on an image, and neither was visible from outside before.
+  //
+  // They are also what closes the check_update command (device_commands.h),
+  // and the portal takes the presence of updateCheck as proof that this
+  // firmware knows that command: never ship the field without the kind, or the
+  // kind without the field. It is "none" from the first beat after a start
+  // until a check has run, and the age is left out for exactly that long.
+  if (updateCheckReportsBack()) {
+    req["updateCheck"] = updateCheckResultName();
+    const long updateCheckAge = updateCheckAgeSeconds();
+    if (updateCheckAge >= 0) req["updateCheckAge"] = updateCheckAge;
+  }
   req["uptime"] = (long)(millis() / 1000);
   req["freeHeap"] = (long)ESP.getFreeHeap();
   req["rssi"] = WiFi.RSSI();
