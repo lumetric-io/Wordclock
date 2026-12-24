@@ -19,10 +19,11 @@
 // `logDeleteOnBoot` for set_log_delete_on_boot, `logRetentionDays` for
 // set_log_retention_days, `channel` for set_update_channel, `uptime` for
 // reboot, `brightness` for set_brightness, `autoUpdate` for set_auto_update,
-// `sellMode` for set_sell_mode), which is why every command must be
-// idempotent: a pending one is handed over again on every single beat until
-// the portal sees it took, or it expires. Applying the same command twenty
-// times must be indistinguishable from applying it once.
+// `sellMode` for set_sell_mode, `updateCheckAge` or `uptime` for
+// check_update), which is why every command must be idempotent: a pending one
+// is handed over again on every single beat until the portal sees it took, or
+// it expires. Applying the same command twenty times must be indistinguishable
+// from applying it once.
 //
 // That is also the admission test for a new kind. A kind whose effect no
 // heartbeat field reports can never close: it would be re-sent on every beat
@@ -36,6 +37,18 @@
 // set_auto_update, is operational too: it undoes the trap in which a clock that
 // was once moved to the develop channel keeps automatic updates off for good.
 //
+// check_update is the first kind that is an action and not a setting: it makes
+// the clock run its update check now instead of at 02:00 or at its next start.
+// It reaches nothing the other kinds could not already reach, since moving the
+// channel and restarting made a clock check too, and that restart is exactly
+// what it saves: on 2026-12-24 a clock moved to `early` kept its old firmware
+// until somebody sent it a reboot. The check runs whether or not automatic
+// updates are on, as the button in the web UI does, because on develop they
+// are never on and that is where a check on request is wanted most. An action
+// leaves no setting behind to compare, so it closes on a report of its own:
+// the beat carries how long ago the last check finished (`updateCheckAge`)
+// and how it ended (`updateCheck`), see update_status.h.
+//
 // Until 2026-12-23 the line stopped there: nothing the customer can see was
 // commandable, because those settings belong to the person who bought the
 // clock. Ron moved that line for two settings, brightness and sell mode, after
@@ -48,7 +61,7 @@
 // The portal offers set_brightness, set_auto_update and set_sell_mode only to
 // a clock whose beat carries `sellMode` (heartbeat.cpp): that field is how it
 // knows the firmware has them. The field and the three kinds ship together or
-// not at all.
+// not at all. check_update has the same arrangement with `updateCheck`.
 //
 // Design: lumetric/docs/clock-commands.md.
 
@@ -64,11 +77,12 @@
 void deviceCommandsHandleResponse(const String& body);
 
 /**
- * Drive anything a command scheduled for later, currently the reboot.
+ * Drive anything a command left for later: the reboot and the update check.
  *
  * Belongs near the top of loop(), NOT in runtimeHandleOnlineServices(), which
  * returns early when Wi-Fi is down: a reboot that was accepted at 22:00 must
- * still happen at 04:00 if the network dropped in between.
+ * still happen at 04:00 if the network dropped in between. The update check
+ * needs the network and waits for it here.
  *
  * @param nowMs current millis(), which doubles as the uptime guard
  */
@@ -97,4 +111,13 @@ bool deviceCommandsTestAutoUpdate();
 void deviceCommandsTestSetAutoUpdate(bool on);
 bool deviceCommandsTestSellMode();
 void deviceCommandsTestSetSellMode(bool on);
+// The update check is the last: it needs Wi-Fi and the OTA host. The stand-in
+// counts the checks that were started and remembers which channel the clock
+// was on when the last one ran, which is how the order within one beat is
+// tested.
+int deviceCommandsTestUpdateCheckCount();
+bool deviceCommandsTestUpdateCheckPending();
+String deviceCommandsTestUpdateCheckChannel();
+void deviceCommandsTestSetUpdateCheckPossible(bool possible);
+void deviceCommandsTestSetUpdateCheckSupported(bool supported);
 #endif
