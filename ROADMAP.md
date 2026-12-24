@@ -459,7 +459,7 @@ ever sends more than a plain time request, those two texts have to follow
 (`chronolett-website/CLAUDE.md` in the lumetric repo, "What the clock talks
 to").
 
-## Fleet commands for brightness, automatic updates and sell mode: on early, not yet tried on a clock
+## Fleet commands for brightness, automatic updates and sell mode: on early, brightness tried on a clock
 
 Surfaced 2026-12-23. Ron asked for three settings to be steerable from the
 fleet portal: brightness, automatic updates on or off, and sell mode on or off.
@@ -479,18 +479,18 @@ In this repo the firmware half is merged into `develop`: three handlers in
 from 6 to 9, and the tests. It is cherry-picked onto both release lines
 (`fix/led-current-limit-26.08.27` and `fix/ota-staged-update-80x40`) and
 published as `26.12.24-rc.1` on `early`: `nextgen-50x50` on its `gen2`
-track, `nextgen-80x40` on the plain one. No clock followed either channel
-that day, so nothing runs it until a clock is moved there. Every other
+track, `nextgen-80x40` on the plain one. One of Ron's own 50x50 clocks was
+moved to `gen2/early` that day and took the release, and two
+`set_brightness` commands closed on it, each on one handover. Every other
 firmware drops such a command; it expires after six hours and turns up in the
 daily fleet brief, and the console warns before it is issued.
 
 **What is left, in this order.**
 
-1. Try all three kinds on a real clock from the console. This has never been
-   done: the handlers have only run in native tests, and the console forms have
-   only been served, not clicked through in a browser. Move one clock to
-   `early`, wait for a beat that carries `sellMode` (the portal offers the
-   three kinds only then), issue each kind and watch it close on the next beat.
+1. Try the other two kinds on a real clock from the console.
+   `set_auto_update` and `set_sell_mode` have only run in native tests, and
+   nothing has been seen on an 80x40. The clock has to follow `early` and its
+   beat has to carry `sellMode`: the portal offers the three kinds only then.
 2. `stable`, on Ron's word. Other products (mini, 30x30, the logo clocks, the
    legacy line) are not planned.
 
@@ -507,6 +507,55 @@ CT 101 and is not part of any merge.
 **Not decided.** Whether a clock that reports sell mode on should raise a
 finding in the fleet watch. Today nothing alerts on it; the overview only
 marks the clock.
+
+## Fleet command `check_update`: built, on no channel, server half waits on Ron
+
+Surfaced 2026-12-24. The clock that was moved to `early` to try the release
+above kept its old firmware: a clock looks at its channel when it starts and
+at 02:00, so it took a `reboot` command to make it update. Ron asked for
+"check for update" as a command of its own.
+
+**What is built.** In this repo, merged into `develop`: the ninth kind
+`check_update` in `src/device_commands.cpp`, the record every update check
+now leaves of how it ended (`src/update_status.{h,cpp}`), the heartbeat
+fields `updateCheck` and `updateCheckAge` that carry it, the command cap
+from 9 to 10, and the tests (`test_device_commands`, `test_update_status`).
+It is ported to both release lines on local branches,
+`feat/fleet-check-update-50x50` and `feat/fleet-check-update-80x40`: built
+and tested there, not merged into the lines, not pushed, not published.
+
+In the `lumetric` repo: `portal/sql/037` and `038`, the heartbeat route,
+the command console and the scripts `infra/scripts/p4-18a`, `p4-18b` and
+`p4-18c` with their rollback, rehearsed on the builder against a copy of the
+production schema. Not applied on the VPS. Design and rules:
+`docs/clock-commands.md` over there, "The first action: `check_update`".
+
+**What is left, in this order.**
+
+1. Ron runs the three scripts on the VPS (`INF-20` in the lumetric backlog).
+   Which repo goes first is not a safety matter here: the portal ignores the
+   two fields until then, and a clock whose beat lacks them is never handed
+   the command.
+2. A release to `early` from the two local branches, on Ron's word.
+3. Try it on a real clock: issue it from the console and watch it close.
+   Nothing of this has run on hardware. The handler and the report have only
+   run in native tests, the server half only on the builder.
+4. `stable`, on Ron's word, together with the three kinds above.
+
+**Keep together.** The portal hands `check_update` only to a clock whose beat
+carries `updateCheck`. The field and the kind ship in the same firmware.
+
+**Worth knowing.** The check runs whether or not automatic updates are on, as
+the button in the web UI does. It keeps the give-up rules in force: on
+`develop` a filesystem version that was tried three times is not tried
+again, on the release lines an update that was interrupted three times is
+not, and the beat then says `blocked`. The portal closes the command when
+the clock ran its check or restarted, not when an update landed; what the
+check found is shown apart from the command. The legacy line does not have
+it.
+
+**CLAUDE.md.** Updated on 2026-12-24 for the ninth kind. As noted above, that
+file is not tracked and exists only in the checkout on CT 101.
 
 ## Security hardening — full-repo review findings
 
