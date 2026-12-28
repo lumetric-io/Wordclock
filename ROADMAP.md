@@ -583,34 +583,34 @@ It went out on the 19:59:28 beat and closed on the 20:00:28 beat without a
 restart (`uptime` 470 s, then 530 s), on `updateCheckAge` alone: 59 s against
 a handover that was 60.05 s old.
 
-**What is left.** `stable`, on Ron's word, and on the server the step that
-gives the closing rule its grace (next paragraph). Not seen on a real clock: a check
+**What is left.** `stable`, on Ron's word. Not seen on a real clock: a check
 that ends as `failed` or `blocked`, and anything on a 30x30 or an 80x40. The
 one command issued before the release, on 2026-12-28 to a 30x30 on
 `26.12.24`, waited with `send_count` 0 as designed and was cancelled.
 
-**From the second trial: a grace in the portal's rule, written and not yet
-applied.** `updateCheckAgeSeconds()` reports the difference of two
+**From the second trial: a grace in the portal's rule, live since
+2026-12-28.** `updateCheckAgeSeconds()` reports the difference of two
 whole-second readings, which can come out up to a second above the real age,
 and the portal closed the command on an age strictly below the age of the
 handover. The first beat after the check therefore closed it only while the
-beat exchange and the check together take more than a second. That is likely
-(the TLS handshake of a beat alone probably takes about that long) but it is
-not measured and nothing enforces it. When it fails, the command waits for a
-beat that arrives with more delay than the one that handed it over, which on
-a clock that beats every two hours can be after it expired. `portal/sql/039`
-in lumetric gives that test two seconds of grace: one for the rounding, one
-for the drift of the clock's crystal over the six hours a command lives. It
-settles it for every firmware, so nothing changes in this repo. Written and
-rehearsed on the builder on 2026-12-28; Ron runs
-`infra/scripts/p4-19-check-update-age-grace.sh` on the VPS, and until then
-the rule is the strict one. A firmware that computes the age before rounding
-would have settled it for itself only, and is not built. Reasoning:
-`docs/clock-commands.md` in lumetric, "What closes it" and "The `039` half".
+beat exchange and the check together took more than a second. That was likely
+(the TLS handshake of a beat alone probably takes about that long) but it was
+not measured and nothing enforced it. When it failed, the command would wait
+for a beat that arrived with more delay than the one that handed it over,
+which on a clock that beats every two hours can be after it expired.
+`portal/sql/039` in lumetric gives that test two seconds of grace: one for
+the rounding, one for the drift of the clock's crystal over the six hours a
+command lives. It settles it for every firmware, so nothing changes in this
+repo. Written and rehearsed on the builder on 2026-12-28, and run on the VPS
+by Ron that evening (`infra/scripts/p4-19-check-update-age-grace.sh`). A
+firmware that computes the age before rounding would have settled it for
+itself only, and is not built. Reasoning: `docs/clock-commands.md` in
+lumetric, "What closes it" and "The `039` half".
 
 **Done.** The three scripts on the VPS: the server half is live. The release
 to `early` on 2026-12-28 and, that evening, the first two runs of the command
-on a real clock. `INF-20` in the lumetric backlog tracks what is left.
+on a real clock and the grace on its closing rule. `INF-20` in the lumetric
+backlog tracks what is left.
 
 **Keep together.** The portal hands `check_update` only to a clock whose beat
 carries `updateCheck`. The field and the kind ship in the same firmware.
