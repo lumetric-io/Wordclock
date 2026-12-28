@@ -527,7 +527,7 @@ CT 101 and is not part of any merge.
 finding in the fleet watch. Today nothing alerts on it; the overview only
 marks the clock.
 
-## Fleet command `check_update`: built, on no channel, server half waits on Ron
+## Fleet command `check_update`: server half live, firmware on no channel
 
 Surfaced 2026-12-24. The clock that was moved to `early` to try the release
 above kept its old firmware: a clock looks at its channel when it starts and
@@ -546,24 +546,28 @@ and tested there, not merged into the lines, not pushed, not published.
 In the `lumetric` repo: `portal/sql/037` and `038`, the heartbeat route,
 the command console and the scripts `infra/scripts/p4-18a`, `p4-18b` and
 `p4-18c` with their rollback, rehearsed on the builder against a copy of the
-production schema. Not applied on the VPS. Design and rules:
+production schema. Applied on the VPS by Ron: `p4-18a` and `p4-18b` on
+2026-12-24, `p4-18c` after that, confirmed on 2026-12-28. Design and rules:
 `docs/clock-commands.md` over there, "The first action: `check_update`".
 
 **What is left, in this order.**
 
-1. Ron runs the three scripts on the VPS (`INF-20` in the lumetric backlog).
-   Which repo goes first is not a safety matter here: the portal ignores the
-   two fields until then, and a clock whose beat lacks them is never handed
-   the command.
-2. A release to `early` from the two local branches, on Ron's word. The
-   50x50 branch is one commit behind its line since the line took the version
-   bump to `26.12.24`, so the port has to be moved onto it first. And since
-   the evening of 2026-12-24 no known 50x50 clock follows `gen2/early`: a
-   release there reaches a clock only once one is moved to that channel.
-3. Try it on a real clock: issue it from the console and watch it close.
+1. A release to `early` from the two local branches, on Ron's word. The
+   50x50 branch is behind its line, which has taken three version bumps
+   since (50x50 `26.12.24`, then 30x30 `26.12.24-rc.1` and `26.12.24`), so
+   the port has to be moved onto it first. The 30x30 is built from that same
+   line and gets the command with it. Since 2026-12-28 no clock that reports
+   to the portal follows an `early` channel: a release there reaches a clock
+   only once one is moved to it.
+2. Try it on a real clock: issue it from the console and watch it close.
    Nothing of this has run on hardware. The handler and the report have only
-   run in native tests, the server half only on the builder.
-4. `stable`, on Ron's word.
+   run in native tests. The one command issued so far, on 2026-12-28 to a
+   30x30 on `26.12.24`, waited with `send_count` 0 as designed, because that
+   firmware does not report `updateCheck`, and was cancelled.
+3. `stable`, on Ron's word.
+
+**Done.** The three scripts on the VPS: the server half is live. `INF-20` in
+the lumetric backlog now tracks the firmware release.
 
 **Keep together.** The portal hands `check_update` only to a clock whose beat
 carries `updateCheck`. The field and the kind ship in the same firmware.
