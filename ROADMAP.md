@@ -558,15 +558,18 @@ production schema. Applied on the VPS by Ron: `p4-18a` and `p4-18b` on
 
 **What is left, in this order.**
 
-1. Try it on a real clock: issue it from the console and watch it close.
-   Nothing of this has run on hardware. The handler and the report have only
-   run in native tests. On the day of the release no clock that reports to
-   the portal followed an `early` channel, so the release reaches a clock
-   only once one is moved there. That first step still takes a restart or a
-   night: the firmware such a clock runs does not know the command, so it
-   looks at its new channel at its next start or at 02:00. From then on its
-   beat carries `updateCheck` and the portal hands the command over. The one
-   command issued so far, on 2026-12-28 before the release, to a 30x30 on
+1. Try the command on a real clock: issue it from the console and watch it
+   close. The report half is seen on hardware. The afternoon of the release
+   Ron moved six clocks to `early` from the console (four 50x50, the 30x30
+   and the 80x40) and restarted the first, a 50x50: the new firmware started
+   twelve seconds after the restart command, no beat was missed, and every
+   beat since carries `updateCheck: current` with an age that counts up with
+   the uptime. The handler has only run in native tests: no command has been
+   issued to a clock that knows it yet. Moving a clock to the release still
+   takes a restart or a night, because the firmware it runs until then does
+   not know the command and looks at its new channel at its next start or at
+   02:00; the other five were left to their 02:00 check. The one command
+   issued so far, on 2026-12-28 before the release, to a 30x30 on
    `26.12.24`, waited with `send_count` 0 as designed and was cancelled.
 2. `stable`, on Ron's word.
 
