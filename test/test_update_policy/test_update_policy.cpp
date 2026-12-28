@@ -34,3 +34,17 @@ int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+TEST(UpdatePolicy, ProductWithoutTrackReadsThePlainChannelFile) {
+  EXPECT_TRUE(channelFilePath("nextgen-mini", "stable", "nextgen-mini", "") == "nextgen-mini/channels/stable.json");
+}
+
+TEST(UpdatePolicy, TrackMovesTheProductsOwnChannels) {
+  EXPECT_TRUE(channelFilePath("nextgen-50x50", "early", "nextgen-50x50", "gen2") ==
+              "nextgen-50x50/channels/gen2/early.json");
+}
+
+TEST(UpdatePolicy, TrackLeavesOtherProductsAlone) {
+  EXPECT_TRUE(channelFilePath("nextgen-bootstrap", "stable", "nextgen-50x50", "gen2") ==
+              "nextgen-bootstrap/channels/stable.json");
+}

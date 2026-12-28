@@ -36,3 +36,24 @@ static const int MAX_INTERRUPTED_UPDATES = 3;
 inline String chooseFsManifestUrl(const String& url, const String& verifiedUrl) {
   return verifiedUrl.length() ? verifiedUrl : url;
 }
+
+// Where a channel file lives below the root of the update host.
+//
+// A product that sets OTA_CHANNEL_TRACK reads
+// <product>/channels/<track>/<channel>.json instead of
+// <product>/channels/<channel>.json. Firmware with the staged update thereby
+// has a stable of its own: a release can go to new clocks while the clocks
+// still on 26.08.27 keep reading the old file and stay where they are. Once
+// the old file offers a firmware with a track, every clock that takes it
+// follows the track from then on.
+//
+// Only the product's own channels move. Another product, which here means
+// bootstrap installed from the admin page, is fetched from the plain path.
+inline String channelFilePath(const String& productId, const String& channel,
+                              const String& ownProductId, const String& track) {
+  const String dir = productId + "/channels/";
+  if (track.length() && productId == ownProductId) {
+    return dir + track + "/" + channel + ".json";
+  }
+  return dir + channel + ".json";
+}
