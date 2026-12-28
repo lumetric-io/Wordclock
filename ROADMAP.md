@@ -578,16 +578,33 @@ handover, and the command closed on the 19:52:28 beat, the first one of
 rc.2: `uptime` 50 s, `updateCheck: current` with an age of 47 s, restart
 reason 3, one handover, no beat missed, the filesystem version unchanged.
 
-**What is left.** `stable`, on Ron's word. Not seen on a real clock: a
-commanded check that finds nothing to install (it closes on `updateCheckAge`
-alone, without a restart), a check that ends as `failed` or `blocked`, and
-anything on a 30x30 or an 80x40. The one command issued before the release,
-on 2026-12-28 to a 30x30 on `26.12.24`, waited with `send_count` 0 as
-designed and was cancelled.
+A second command, minutes later on the same clock, found nothing to install.
+It went out on the 19:59:28 beat and closed on the 20:00:28 beat without a
+restart (`uptime` 470 s, then 530 s), on `updateCheckAge` alone: 59 s against
+a handover that was 60.05 s old.
+
+**What is left.** `stable`, on Ron's word. Not seen on a real clock: a check
+that ends as `failed` or `blocked`, and anything on a 30x30 or an 80x40. The
+one command issued before the release, on 2026-12-28 to a 30x30 on
+`26.12.24`, waited with `send_count` 0 as designed and was cancelled.
+
+**Open from the second trial.** `updateCheckAgeSeconds()` reports the
+difference of two whole-second readings, which can come out up to a second
+above the real age, and the portal closes the command on an age strictly
+below the age of the handover. The first beat after the check therefore
+closes it only while the beat exchange and the check together take more than
+a second. That is likely (the TLS handshake of a beat alone probably takes
+about that long) but it is not measured and nothing enforces it. When it
+fails, the command waits for a beat that arrives with more delay than the
+one that handed it over, which on a clock that beats every two hours can be
+after it expired. A second of grace in the portal's rule would settle it for
+every firmware; a firmware that computes the age before rounding would
+settle it for itself. Neither is built. Reasoning: `docs/clock-commands.md`
+in lumetric, "What closes it".
 
 **Done.** The three scripts on the VPS: the server half is live. The release
-to `early` on 2026-12-28 and, that evening, the first run of the command on
-a real clock. `INF-20` in the lumetric backlog tracks what is left.
+to `early` on 2026-12-28 and, that evening, the first two runs of the command
+on a real clock. `INF-20` in the lumetric backlog tracks what is left.
 
 **Keep together.** The portal hands `check_update` only to a clock whose beat
 carries `updateCheck`. The field and the kind ship in the same firmware.
