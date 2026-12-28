@@ -688,6 +688,49 @@ differ too, so such a release needs a new `UI_VERSION` and with it a
 filesystem update. A promotion of an rc to `stable` with the same code is
 therefore still built from the line.
 
+**The order from here.** Parked by Ron on 2026-12-28 ("we laten het er even
+bij voor nu"). Each step names what it waits for.
+
+1. *`stable` for the December rc.* On Ron's word, per product. Built from
+   the lines: the code of the rc with another version line, firmware only.
+   Nothing below blocks it. The 50x50 goes to `gen2/stable.json`, the 30x30
+   to `stable.json` (and needs a flash kit of its own for the new version),
+   the 80x40 to `stable.json`, which still offers `26.12.23` and so takes the
+   fleet commands of `26.12.24` in the same step. Legacy needs nothing: its
+   `stable` has this code as `26.12.24`. After such a release commit the line
+   is ahead of `main` again; merging it is trivial and waits for Ron's word
+   like every move of `main`.
+2. *`main` as the one source.* Ron's choice, not taken. It waits for an rc
+   built from `main` on `early`: for the 50x50 and 30x30 that is new firmware
+   with new pages, so a new `UI_VERSION` and a filesystem update that takes
+   the logs with it. The channel file keeps both filesystem fields and is
+   still written by hand (`publish-ota.sh` knows neither
+   `fs_manifest_url_verified` nor the track), and the 50x50 stays on `gen2`.
+   Whoever follows `early` takes it at the next check, so the fleet list is
+   read first: on 2026-12-28 six clocks followed `early`, at least three of
+   them customers'. If step 1 came first, the lines are merged into `main`
+   again before the build, or `main` builds with an older version line. Only
+   after a good round: `stable` from `main`, and then the lines can be
+   closed. The mini and the two logo products are in the same position:
+   `main` holds the December code for them too, no release was ever built
+   with it, and the logo products have no `LED_POWER_LIMIT_MA`.
+3. *`main` into `develop`.* The seven files above. It is what `develop` going
+   to `main` waits for, and what moving the fleet to signed updates waits
+   for, since that firmware has to carry the signed path and the staged
+   filesystem both. Until it is done every fix for the fleet is made twice:
+   on the line (and `main`) and on `develop`.
+4. *The old `stable.json` of the 50x50*, still `26.08.27`. Ron's decision,
+   open since 2026-12-19. While it stands the `gen2` track stays, the old
+   `early.json` stays on `26.12.19-rc.1` (it is how a clock on `26.08.27`
+   that is set to `early` gets onto the track), and a 50x50 installed by
+   bootstrap starts on `26.08.27`. When it moves, its `fs_manifest_url` stays
+   on the filesystem of `26.08.27`: that firmware writes a filesystem without
+   checking it, and this way it finds the one it already has and writes only
+   the firmware.
+5. *Bootstrap.* `26.12.04`, which the factory runs, exists on `develop` only:
+   one version-line commit past the dev.1 tag (`381d3de`). A bootstrap built
+   from `main` calls itself `26.12.02`.
+
 ## Security hardening — full-repo review findings
 
 Surfaced 2026-07-04 from a full firmware security review. The device's whole
