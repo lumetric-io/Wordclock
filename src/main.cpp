@@ -5,6 +5,7 @@
 #include "time_sync.h"
 #include "wordclock_system_init.h"
 #include "runtime_services.h"
+#include "ota_updater.h"
 #include "device_commands.h"
 
 // Wordclock hoofdprogramma
@@ -51,12 +52,15 @@ void setup() {
   
   // Clear LEDs immediately to prevent garbage flash during boot
   earlyLedClear();
+  initLedPowerLimit();  // before anything lights up, the Wi-Fi portal indicator included
   
   delay(MDNS_START_DELAY_MS);
   initLogSettings();
 
   // IMPORTANT: Migrate settings before initializing them
   SettingsMigration::migrateIfNeeded();
+
+  finishStagedFilesystem();  // before Wi-Fi draws current and before LittleFS is mounted
 
   initBleProvisioning();
   initNetwork();              // WiFiManager (WiFi-instellingen en verbinding)
@@ -91,6 +95,7 @@ void setup() {
     logDebug("LittleFS loaded successfully.");
     logEnableFileSink();
   }
+  logLedPowerLimit();
 
   bool wifiConnected = isWiFiConnected();
   runtimeInitOnSetup(wifiConnected, server);

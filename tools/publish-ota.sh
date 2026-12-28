@@ -438,13 +438,15 @@ if [[ -z "$PRODUCT" ]]; then
   echo "  3) nextgen-logo-55x50"
   echo "  4) nextgen-logo-105x105"
   echo "  5) nextgen-mini"
-  read -rp "Product number (1-5): " PRODUCT_SELECTION
+  echo "  6) nextgen-80x40"
+  read -rp "Product number (1-6): " PRODUCT_SELECTION
   case "$PRODUCT_SELECTION" in
     1) PRODUCT="nextgen-30x30" ;;
     2) PRODUCT="nextgen-50x50" ;;
     3) PRODUCT="nextgen-logo-55x50" ;;
     4) PRODUCT="nextgen-logo-105x105" ;;
     5) PRODUCT="nextgen-mini" ;;
+    6) PRODUCT="nextgen-80x40" ;;
     *) PRODUCT="" ;;
   esac
 fi

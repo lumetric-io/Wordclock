@@ -4,8 +4,34 @@
 #include <Arduino.h>
 #include <vector>
 
-void checkForFirmwareUpdate();
+// atBoot: skip a version whose update was interrupted too often, so a clock with
+// a bad supply still gets to showing the time. The nightly check does try.
+void checkForFirmwareUpdate(bool atBoot = false);
+
+// The same check, for a trigger from a distance: the fleet command
+// check_update (device_commands.h). It runs under the rule of the check at
+// startup (atBoot): a version whose update was interrupted too often is not
+// tried again, because nobody is at the clock to see an attempt fail. The
+// nightly check and a check asked for at the clock do try.
+void checkForFirmwareUpdateRemote();
+
+// Whether this build's update check tells update_status.h how it ended. The
+// heartbeat carries `updateCheck` only then, and check_update is refused
+// otherwise: a command whose check never reports could never close. True for
+// the per-device V2 check, false for bootstrap, for the old V1 path and for a
+// build without OTA.
+bool updateCheckReportsBack();
+
+// Finishes copying a downloaded filesystem when a reset or power cut came in
+// between. Before Wi-Fi and before the filesystem is mounted.
+void finishStagedFilesystem();
+
 String getUiVersion();
+
+// Around anything that writes an image to flash: LEDs off, transmitter turned
+// down. Every begin needs an end; nested pairs are fine.
+void updateQuietBegin();
+void updateQuietEnd();
 
 // Bootstrap-only OTA primitives (used by the nextgen-bootstrap firmware on
 // first-flash provisioning). No-ops when OTA is disabled at compile time.

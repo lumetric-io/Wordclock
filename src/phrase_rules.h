@@ -106,8 +106,7 @@ struct ClockDialect {
   const char* const* axisValues;
 };
 
-// Shared by every Dutch variant. German tables live in their own variant file,
-// so a Dutch-only build does not link them.
+// Shared by every Dutch variant. The German tables live in phrase_rules_de.*.
 extern const PhraseRules PHRASE_RULES_NL;
 
 // Dutch has one reading of its plate. Registered as a one-entry dialect list

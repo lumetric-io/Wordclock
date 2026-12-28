@@ -26,16 +26,23 @@ public:
   void setAll(uint8_t r, uint8_t g, uint8_t b);
   void flushColors();
 
+  // Persistence is deferred like LedState: one write, 5 s after the last change.
+  void flush();
+  void loop();
+
   LogoLedColor getColor(uint16_t index) const;
   const LogoLedColor* getColors() const { return colors; }
 
 private:
-  void persistBrightness();
-  void persistColors();
+  void markDirty();
 
   LogoLedColor colors[LOGO_LED_STORAGE_COUNT];
   uint8_t brightness = 64;
   Preferences prefs;
+  bool dirty = false;
+  unsigned long lastChangeMs = 0;
+
+  static const unsigned long AUTO_FLUSH_DELAY_MS = 5000;
 };
 
 extern LogoLeds logoLeds;

@@ -28,6 +28,10 @@ String logLatestFilePath() {
 
 void logRewriteUnsynced() {}
 
+String logRecentLines() {
+  return String();
+}
+
 bool logSinkHealthy() {
   return true;
 }
@@ -45,13 +49,34 @@ uint32_t logBytesOnDisk() {
 #include <Preferences.h>
 #include <time.h>
 #include <stdlib.h>
+#include <vector>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include "fs_compat.h"
 #include "log_sink_health.h"
+#include "log_retention.h"
 
 LogLevel LOG_LEVEL = DEFAULT_LOG_LEVEL;
 
-String logBuffer[LOG_BUFFER_SIZE];
-int logIndex = 0;
+static String logBuffer[LOG_BUFFER_SIZE];
+static int logIndex = 0;
+
+// The update task logs while the main loop does. Two tasks in one File handle
+// ended in an assert inside littlefs, and so in a restart halfway through an
+// update (2026-12-17). Recursive, because the functions below call each other.
+class LogLock {
+ public:
+  LogLock() { xSemaphoreTakeRecursive(handle(), portMAX_DELAY); }
+  ~LogLock() { xSemaphoreGiveRecursive(handle()); }
+  LogLock(const LogLock&) = delete;
+  LogLock& operator=(const LogLock&) = delete;
+
+ private:
+  static SemaphoreHandle_t handle() {
+    static SemaphoreHandle_t h = xSemaphoreCreateRecursiveMutex();
+    return h;
+  }
+};
 
 // Whether the sink is SUPPOSED to be running, which is a different question
 // from whether it is working. This one is set once by logEnableFileSink() and
@@ -108,6 +133,33 @@ static void ensureLogDirectory() {
   }
 }
 
+// Deletes that failed since the last time this was written to a log file. The
+// prune runs inside log(), so it cannot log anything itself.
+static uint32_t failedLogDeletes = 0;
+
+static String makeLogPrefix(int level);
+
+// Removes the files in /logs that match. Collects first and deletes after the
+// directory is closed: removing entries while walking it can skip some.
+template <typename Predicate>
+static void removeLogFiles(Predicate shouldRemove) {
+  std::vector<String> paths;
+  File dir = FS_IMPL.open("/logs");
+  if (!dir) return;
+  while (true) {
+    File entry = dir.openNextFile();
+    if (!entry) break;
+    if (!entry.isDirectory() && shouldRemove(entry)) {
+      paths.push_back(logFilePath(entry.name()));
+    }
+    entry.close();
+  }
+  dir.close();
+  for (const String& path : paths) {
+    if (!FS_IMPL.remove(path)) failedLogDeletes++;
+  }
+}
+
 static void ensureLogFile() {
   if (!fileSinkConfigured) return;
   String tag = determineLogTag();
@@ -119,39 +171,11 @@ static void ensureLogFile() {
     closeLogFile();
     ensureLogDirectory();
     // Cleanup old logs before opening new file
-    File dir = FS_IMPL.open("/logs");
-    if (dir) {
-      time_t now = time(nullptr);
-      const time_t cutoff = (LOG_RETENTION_DAYS > 0) ? now - (LOG_RETENTION_DAYS * 86400UL) : 0;
-      while (true) {
-        File entry = dir.openNextFile();
-        if (!entry) break;
-        if (!entry.isDirectory()) {
-          String name = entry.name();
-          if (name.startsWith("/")) name = name.substring(1);
-          if (name.startsWith("logs/")) name = name.substring(5);
-          bool removeFile = false;
-          if (name.startsWith("unsynced")) {
-            // Remove unsynced logs older than 1 day
-            if (entry.getLastWrite() > 0 && now >= 86400UL && (now - entry.getLastWrite()) > 86400UL) {
-              removeFile = true;
-            }
-          } else if (cutoff > 0 && entry.getLastWrite() > 0) {
-            if (entry.getLastWrite() < cutoff) {
-              removeFile = true;
-            }
-          }
-          if (removeFile) {
-            String full = entry.name();
-            entry.close();
-            FS_IMPL.remove(full);
-            continue;
-          }
-        }
-        entry.close();
-      }
-      dir.close();
-    }
+    const time_t now = time(nullptr);
+    removeLogFiles([now](File& entry) {
+      const bool unsynced = logFilePath(entry.name()).startsWith("/logs/unsynced");
+      return logFileExpired(unsynced, entry.getLastWrite(), now, LOG_RETENTION_DAYS);
+    });
     String path = String("/logs/") + tag + ".log";
     logFile = FS_IMPL.open(path, "a");
     if (!logFile) {
@@ -168,6 +192,13 @@ static void ensureLogFile() {
     }
     currentLogTag = tag;
     sinkHealth.noteSuccess();
+    if (failedLogDeletes > 0) {
+      // Straight to the file, past the level filter: nothing else shows that
+      // the disk is filling up.
+      logFile.print(makeLogPrefix(LOG_LEVEL_WARN) + "Could not delete " +
+                    String(failedLogDeletes) + " old log file(s)\n");
+      failedLogDeletes = 0;
+    }
   }
 }
 
@@ -213,6 +244,7 @@ void log(String msg, int level) {
   //   telnetClient.print(msg);
   // }
 
+  LogLock lock;
   String line = makeLogPrefix(level) + msg;
 #ifdef ENABLE_DEBUG_LOGGING
   Serial.print(line);
@@ -246,6 +278,17 @@ void log(String msg, int level) {
 
 void logln(String msg, int level) {
   log(msg + "\n", level);
+}
+
+String logRecentLines() {
+  LogLock lock;
+  String out;
+  int i = logIndex;
+  for (int count = 0; count < LOG_BUFFER_SIZE; count++) {
+    if (logBuffer[i].length() > 0) out += logBuffer[i] + "\n";
+    i = (i + 1) % LOG_BUFFER_SIZE;
+  }
+  return out;
 }
 
 void setLogLevel(LogLevel level) {
@@ -304,23 +347,11 @@ void initLogSettings() {
 }
 
 static void wipeLogsDirectory() {
-  File dir = FS_IMPL.open("/logs");
-  if (!dir) return;
-  while (true) {
-    File entry = dir.openNextFile();
-    if (!entry) break;
-    if (!entry.isDirectory()) {
-      String full = entry.name();
-      entry.close();
-      FS_IMPL.remove(full);
-    } else {
-      entry.close();
-    }
-  }
-  dir.close();
+  removeLogFiles([](File&) { return true; });
 }
 
 void logEnableFileSink() {
+  LogLock lock;
   if (LOG_DELETE_ON_BOOT) {
     wipeLogsDirectory();
 #ifdef ENABLE_DEBUG_LOGGING
@@ -391,12 +422,12 @@ uint32_t logBytesOnDisk() {
 }
 
 void logCloseFile() {
+  LogLock lock;
   closeLogFile();
 }
 
 void logPauseFileSink() {
-  // Flag first, then close: a line logged from another task between the two
-  // must not reopen the file.
+  LogLock lock;
   fileSinkPaused = true;
   closeLogFile();
 }
@@ -406,6 +437,7 @@ void logResumeFileSink() {
 }
 
 void logFlushFile() {
+  LogLock lock;
   if (logFile) {
     logFile.flush();
     lastFlushMs = millis();
@@ -413,6 +445,7 @@ void logFlushFile() {
 }
 
 String logLatestFilePath() {
+  LogLock lock;
   ensureLogFile();
   if (!FS_IMPL.exists("/logs")) return "";
   File dir = FS_IMPL.open("/logs");
@@ -442,6 +475,14 @@ void logRewriteUnsynced() {
   // Only run if time is valid and the unsynced log exists
   if (now < 1640995200) return;
   if (!FS_IMPL.exists(UNSYNCED)) return;
+
+  LogLock lock;
+
+  // The sink may still have this very file open, and an open file cannot be
+  // removed. The next log line opens the dated file.
+  closeLogFile();
+  logFile = File();
+  currentLogTag = "";
 
   File in = FS_IMPL.open(UNSYNCED, "r");
   if (!in) return;

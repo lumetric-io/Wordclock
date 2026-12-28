@@ -197,6 +197,20 @@ TEST_F(LedStateTest, AutoFlush_AfterDelay) {
     ASSERT_FALSE(ledState.isDirty()) << "Should have auto-flushed";
 }
 
+TEST_F(LedStateTest, AutoFlush_CountsFromLastChange) {
+    ledState.setRGB(100, 100, 100);
+    setMockMillis(4000);
+    ledState.setRGB(200, 100, 100);
+
+    setMockMillis(6000);
+    ledState.loop();
+    ASSERT_TRUE(ledState.isDirty()) << "Only 2 s after the last change";
+
+    setMockMillis(9000);
+    ledState.loop();
+    ASSERT_FALSE(ledState.isDirty());
+}
+
 TEST_F(LedStateTest, MillisSinceLastFlush_TracksTime) {
     ledState.setRGB(100, 100, 100);
     

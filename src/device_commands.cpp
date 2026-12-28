@@ -30,15 +30,62 @@ static String s_testChannel = "stable";
 static String currentUpdateChannel() { return s_testChannel; }
 static void applyUpdateChannel(const String& channel) { s_testChannel = channel; }
 
+// Brightness, automatic updates and sell mode, for the same reason. The
+// brightness stand-in clamps to the cap exactly as LedState::setBrightness()
+// does, because that clamp is what a handler must not lean on.
+static int s_testBrightness = 64;
+static int s_testMaxBrightness = 255;
+static bool s_testAutoUpdate = true;
+static bool s_testSellMode = false;
+static int currentBrightness() { return s_testBrightness; }
+static int maxBrightness() { return s_testMaxBrightness; }
+static void applyBrightness(int level) {
+  s_testBrightness = level > s_testMaxBrightness ? s_testMaxBrightness : level;
+}
+static bool currentAutoUpdate() { return s_testAutoUpdate; }
+static void applyAutoUpdate(bool on) { s_testAutoUpdate = on; }
+static bool currentSellMode() { return s_testSellMode; }
+static void applySellMode(bool on) { s_testSellMode = on; }
+
+// The update check: whether this build has one that reports back, whether it
+// can run right now, and the check itself. Only the last is out of reach on a
+// PC; the first two are settable so the waiting and the refusal can be tested.
+static bool s_testCheckSupported = true;
+static bool s_testCheckPossible = true;
+static int s_testCheckCount = 0;
+static String s_testCheckChannel = "";
+static bool updateCheckSupported() { return s_testCheckSupported; }
+static bool updateCheckPossible() { return s_testCheckPossible; }
+static void runUpdateCheck() {
+  s_testCheckCount++;
+  s_testCheckChannel = s_testChannel;
+}
+
 #else
 
 #include "display_settings.h"
+#include "led_state.h"
+#include "mqtt_client.h"
+#include "network_init.h"
+#include "ota_updater.h"
 #include "system_utils.h"
+#include "update_status.h"
 
 static String currentUpdateChannel() { return displaySettings.getUpdateChannel(); }
 static void applyUpdateChannel(const String& channel) {
   displaySettings.setUpdateChannel(channel);
 }
+
+// None of the three needs a redraw from here: ClockDisplay::update() renders
+// the effective time with the current brightness on every pass of loop(), so
+// the face follows within one pass and fades as it does for the dashboard.
+static int currentBrightness() { return ledState.getBrightness(); }
+static int maxBrightness() { return MAX_BRIGHTNESS; }
+static void applyBrightness(int level) { ledState.setBrightness(static_cast<uint8_t>(level)); }
+static bool currentAutoUpdate() { return displaySettings.getAutoUpdate(); }
+static void applyAutoUpdate(bool on) { displaySettings.setAutoUpdate(on); }
+static bool currentSellMode() { return displaySettings.isSellMode(); }
+static void applySellMode(bool on) { displaySettings.setSellMode(on); }
 
 // Timeout 0: never block the render loop waiting for NTP. A clock whose time
 // is not yet synced simply does not reboot, which is the intended behaviour
@@ -49,6 +96,26 @@ static bool readLocalTime(struct tm* out) { return getLocalTime(out, 0); }
 // in this firmware does.
 static void restartNow() { safeRestart(); }
 
+static bool updateCheckSupported() { return updateCheckReportsBack(); }
+
+// Not while another check is under way: the one started from the web UI runs
+// in a task of its own, and two of them writing the same slot is the one thing
+// this must never cause. It waits its turn in deviceCommandsTick().
+static bool updateCheckPossible() { return isWiFiConnected() && !is_update_running(); }
+
+// The same wrapping the MQTT button gives its check, so the web UI answers
+// "already running" meanwhile and Home Assistant shows the update state. What
+// differs on purpose is the rule it runs under: the button's check tries a
+// version whose update was interrupted too often, this one does not. It is the
+// check from a distance, see ota_updater.h.
+static void runUpdateCheck() {
+  set_update_running(true);
+  mqtt_publish_update_status(true);
+  checkForFirmwareUpdateRemote();
+  set_update_running(false);
+  mqtt_publish_update_status(false);
+}
+
 #endif
 
 // Caps, both firmware-side on purpose: a buggy or compromised portal must not
@@ -56,13 +123,15 @@ static void restartNow() { safeRestart(); }
 // hands over at most 4 commands and its bodies are a few hundred bytes.
 static const size_t MAX_RESPONSE_BYTES = 4096;
 
-// Raised from 4 to 6 when the whitelist grew to five kinds. The table holds at
-// most one pending command per kind, so five is now a reachable state, and a
-// cap at four would silently defer one of them to the next beat an hour later.
-// Six leaves room for one more kind without this becoming a two-repo change
-// again. The portal's LIMIT mirrors it; both exist so a runaway issuer cannot
-// make a clock parse an unbounded body.
-static const int MAX_COMMANDS = 6;
+// Raised from 4 to 6 when the whitelist grew to five kinds, to 9 when it grew
+// to eight, and to 10 with the ninth. The table holds at most one pending
+// command per kind, so one of each is a reachable state, and a cap below that
+// would silently defer one of them to the next beat. Ten is the nine kinds
+// plus the portal's noop. The portal's LIMIT mirrors it; both exist so a
+// runaway issuer cannot make a clock parse an unbounded body. Firmware that
+// still has the cap at six or nine reads that many and leaves the rest for the
+// beat after.
+static const int MAX_COMMANDS = 10;
 
 // A reboot is refused below this uptime. This is what stops a clock whose RTC
 // is stuck reading 04:00 from rebooting itself in a loop: each boot has to
@@ -76,6 +145,14 @@ static bool s_rebootArmed = false;
 static bool s_rebootImmediate = false;
 static int s_rebootHour = -1;
 static int s_rebootMinute = -1;
+
+// A requested update check waits here until deviceCommandsTick() can run it.
+// RAM only, like the reboot and for the same reason. s_checkLastId is the
+// command that asked last, kept after its check has run: that is what makes a
+// command handed over again a no-op instead of a second check.
+static bool s_checkRequested = false;
+static bool s_checkAnySeen = false;
+static int s_checkLastId = 0;
 
 static bool parseLogLevel(const char* name, LogLevel& out) {
   if (strcmp(name, "debug") == 0) { out = LOG_LEVEL_DEBUG; return true; }
@@ -223,6 +300,130 @@ static void applySetUpdateChannel(JsonObjectConst args, int id) {
   logWarn(String("Update channel set to ") + channel + " by fleet command #" + id);
 }
 
+// The first of the two kinds that change what the customer sees, see the
+// header for why the line moved. The beat has carried `brightness` for as long
+// as there has been a beat, so this one costs no heartbeat field.
+//
+// 0 to the product's cap, and out of range is REFUSED rather than clamped, for
+// the same reason as the retention window: LedState::setBrightness() clamps to
+// MAX_BRIGHTNESS, so a portal asking for 255 on a product capped lower would
+// wait for a value the beat never reports. A number with a fraction is not a
+// level either. 0 is accepted because the dashboard accepts it too; it is the
+// operator who has to mean it.
+//
+// The customer's own setting is overwritten, which is the point and also the
+// cost: there is no record on the clock of what it was before. The write to NVS
+// is the deferred one every other brightness change gets.
+static void applySetBrightness(JsonObjectConst args, int id) {
+  JsonVariantConst level = args["level"];
+  if (!level.is<int>()) {
+    logWarn("Fleet command set_brightness without a whole number, ignored");
+    return;
+  }
+
+  const int target = level.as<int>();
+  if (target < 0 || target > maxBrightness()) {
+    logWarn(String("Fleet command set_brightness out of range: ") + target);
+    return;
+  }
+
+  if (currentBrightness() == target) return;
+
+  applyBrightness(target);
+  logWarn(String("Brightness set to ") + target + " by fleet command #" + id);
+}
+
+// Closes against `autoUpdate`, on the beat since long before this kind existed.
+//
+// It exists to undo a trap. Moving a clock to the develop channel switches
+// automatic updates off and stores that, and moving it back to stable does not
+// switch them on again, so a unit that was borrowed for one test stopped
+// updating for good and only somebody at the clock could change that.
+//
+// On is refused while the unit follows develop. DisplaySettings forces the
+// setting off there at every start, and the update check ignores it on that
+// channel anyway, so applying it would report "on" for the rest of this boot,
+// close the command, and mean nothing. Move the channel first; the portal hands
+// commands over in the order they were issued and they are applied in order.
+static void applySetAutoUpdate(JsonObjectConst args, int id) {
+  JsonVariantConst enabled = args["enabled"];
+  if (!enabled.is<bool>()) {
+    logWarn("Fleet command set_auto_update without a boolean, ignored");
+    return;
+  }
+
+  const bool target = enabled.as<bool>();
+  if (target && currentUpdateChannel() == "develop") {
+    logWarn("Fleet command set_auto_update on refused: the develop channel never updates by itself");
+    return;
+  }
+
+  if (currentAutoUpdate() == target) return;
+
+  applyAutoUpdate(target);
+  logWarn(String("Automatic updates set to ") + (target ? "on" : "off") +
+          " by fleet command #" + id);
+}
+
+// The second kind that changes what the customer sees: the fixed showroom time.
+// It needs the `sellMode` heartbeat field to close, so unlike the two above it
+// is a server-first change, and that field is worth having for its own sake: a
+// clock was shipped with sell mode on and nothing in the fleet could tell.
+//
+// Sell mode lives in RAM only (display_settings.h), so "on" holds until the
+// next start and "off" is also what any restart does. A command that is still
+// pending after such a restart is simply applied again.
+static void applySetSellMode(JsonObjectConst args, int id) {
+  JsonVariantConst enabled = args["enabled"];
+  if (!enabled.is<bool>()) {
+    logWarn("Fleet command set_sell_mode without a boolean, ignored");
+    return;
+  }
+
+  const bool target = enabled.as<bool>();
+  if (currentSellMode() == target) return;
+
+  applySellMode(target);
+  logWarn(String("Sell time set to ") + (target ? "on" : "off") +
+          " by fleet command #" + id);
+}
+
+// The one kind that is an action: run the update check now. No arguments, and
+// any that come along are ignored, because there is nothing to choose: the
+// clock checks the channel it follows and installs what the check at startup
+// would install. It runs whether or not automatic updates are on, see the
+// header.
+//
+// Idempotent by the command id. The portal closes this command on the first
+// beat that reports a check finished after the handover, or a restart after
+// it, so in the ordinary course it is handed over exactly once. Should it come
+// again all the same, before the check could run or after it has, the id is
+// the one this clock already acted on and nothing happens: one command is one
+// check for as long as the clock stays up. After a restart the id is forgotten,
+// and that is safe only because the portal closes the command on that restart
+// and never hands it over again; without that rule a check that resets the
+// chip would be repeated on every start until the command expired.
+//
+// Not run from here but from deviceCommandsTick(). This is still inside
+// sendHeartbeat(), which has the rest of this response to read and its own
+// bookkeeping to finish, and a check can take minutes and end in a restart.
+// It also means a channel change handed over in the same response has been
+// applied by the time the check looks at the channel, whatever order the two
+// arrived in.
+static void applyCheckUpdate(int id) {
+  if (!updateCheckSupported()) {
+    logWarn("Fleet command check_update ignored: this build has no update check that reports back");
+    return;
+  }
+
+  if (s_checkAnySeen && s_checkLastId == id) return;
+
+  s_checkAnySeen = true;
+  s_checkLastId = id;
+  s_checkRequested = true;
+  logWarn(String("Update check requested by fleet command #") + id);
+}
+
 static void applyReboot(JsonObjectConst args, int id) {
   const char* at = args["at"];
   if (!at) at = "now";
@@ -300,6 +501,14 @@ void deviceCommandsHandleResponse(const String& body) {
       applySetUpdateChannel(args, id);
     } else if (strcmp(kind, "reboot") == 0) {
       applyReboot(args, id);
+    } else if (strcmp(kind, "set_brightness") == 0) {
+      applySetBrightness(args, id);
+    } else if (strcmp(kind, "set_auto_update") == 0) {
+      applySetAutoUpdate(args, id);
+    } else if (strcmp(kind, "set_sell_mode") == 0) {
+      applySetSellMode(args, id);
+    } else if (strcmp(kind, "check_update") == 0) {
+      applyCheckUpdate(id);
     } else {
       logWarn(String("Ignoring unknown fleet command: ") + kind);
     }
@@ -307,6 +516,17 @@ void deviceCommandsHandleResponse(const String& body) {
 }
 
 void deviceCommandsTick(unsigned long nowMs) {
+  // The update check first. If it installs something the clock restarts from
+  // inside it, and a reboot due on this same pass would only have cost the
+  // check its turn. The request is cleared before the check starts, not after,
+  // for the reason given at the reboot below. No uptime guard here: the loop a
+  // guard would have to break is broken by the portal, see applyCheckUpdate().
+  if (s_checkRequested && updateCheckPossible()) {
+    s_checkRequested = false;
+    logWarn(String("Update check started by fleet command #") + s_checkLastId);
+    runUpdateCheck();
+  }
+
   if (!s_rebootArmed) return;
 
   // Also covers "now": a command that arrives during the first quarter hour
@@ -340,6 +560,17 @@ void deviceCommandsTestReset() {
   s_testTime = {};
   s_testRestartCount = 0;
   s_testChannel = "stable";
+  s_testBrightness = 64;
+  s_testMaxBrightness = 255;
+  s_testAutoUpdate = true;
+  s_testSellMode = false;
+  s_checkRequested = false;
+  s_checkAnySeen = false;
+  s_checkLastId = 0;
+  s_testCheckSupported = true;
+  s_testCheckPossible = true;
+  s_testCheckCount = 0;
+  s_testCheckChannel = "";
 }
 
 void deviceCommandsTestSetLocalTime(bool valid, int hour, int minute) {
@@ -354,5 +585,19 @@ int deviceCommandsTestRestartCount() { return s_testRestartCount; }
 bool deviceCommandsTestRebootArmed() { return s_rebootArmed; }
 
 String deviceCommandsTestUpdateChannel() { return s_testChannel; }
+
+int deviceCommandsTestBrightness() { return s_testBrightness; }
+void deviceCommandsTestSetBrightness(int level) { s_testBrightness = level; }
+void deviceCommandsTestSetMaxBrightness(int cap) { s_testMaxBrightness = cap; }
+bool deviceCommandsTestAutoUpdate() { return s_testAutoUpdate; }
+void deviceCommandsTestSetAutoUpdate(bool on) { s_testAutoUpdate = on; }
+bool deviceCommandsTestSellMode() { return s_testSellMode; }
+void deviceCommandsTestSetSellMode(bool on) { s_testSellMode = on; }
+
+int deviceCommandsTestUpdateCheckCount() { return s_testCheckCount; }
+bool deviceCommandsTestUpdateCheckPending() { return s_checkRequested; }
+String deviceCommandsTestUpdateCheckChannel() { return s_testCheckChannel; }
+void deviceCommandsTestSetUpdateCheckPossible(bool possible) { s_testCheckPossible = possible; }
+void deviceCommandsTestSetUpdateCheckSupported(bool supported) { s_testCheckSupported = supported; }
 
 #endif

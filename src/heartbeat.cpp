@@ -14,11 +14,13 @@
 #include "display_settings.h"
 #include "grid_layout.h"
 #include "language_settings.h"
+#include "led_controller.h"
 #include "led_state.h"
 #include "log.h"
 #include "night_mode.h"
 #include "ota_updater.h"
 #include "secrets.h"
+#include "update_status.h"
 
 // Retry interval after failure (5 minutes)
 #define HEARTBEAT_RETRY_INTERVAL_MS (5 * 60 * 1000UL)
@@ -240,6 +242,22 @@ bool sendHeartbeat() {
   // registry uses this to tell "updates switched off" from "cannot reach the
   // OTA host" when a release is not landing. See portal/sql/026.
   req["autoUpdate"] = displaySettings.getAutoUpdate();
+  // How the last update check ended and how many seconds ago, whoever started
+  // it (update_status.h). The two fields above say what this clock is supposed
+  // to do about updates; these say what happened when it tried. "failed" beat
+  // after beat is a clock that cannot reach the OTA host, "blocked" one that
+  // gave up on an image, and neither was visible from outside before.
+  //
+  // They are also what closes the check_update command (device_commands.h),
+  // and the portal takes the presence of updateCheck as proof that this
+  // firmware knows that command: never ship the field without the kind, or the
+  // kind without the field. It is "none" from the first beat after a start
+  // until a check has run, and the age is left out for exactly that long.
+  if (updateCheckReportsBack()) {
+    req["updateCheck"] = updateCheckResultName();
+    const long updateCheckAge = updateCheckAgeSeconds();
+    if (updateCheckAge >= 0) req["updateCheckAge"] = updateCheckAge;
+  }
   req["uptime"] = (long)(millis() / 1000);
   req["freeHeap"] = (long)ESP.getFreeHeap();
   req["rssi"] = WiFi.RSSI();
@@ -329,10 +347,25 @@ bool sendHeartbeat() {
   // resetReason: esp_reset_reason_t as int. 0=UNKNOWN, 1=POWERON, 2=EXT, 3=SW, 4=PANIC,
   // 5=INT_WDT, 6=TASK_WDT, 7=WDT, 8=DEEPSLEEP, 9=BROWNOUT, 10=SDIO. See docs/HEARTBEAT_RESET_REASON.md
   req["resetReason"] = (int)esp_reset_reason();
+
+  // Is this clock on a supply or cable that cannot carry it? ledLimitMa is the
+  // LED current budget in force, lowered after every brownout reset and back to
+  // the product's own after a power cycle (led_power_guard.h). Left out on a
+  // product without a budget: 0 would read as "no light". brownoutCount counts
+  // since the last power cycle.
+  if (getLedPowerLimitMa() > 0) req["ledLimitMa"] = (long)getLedPowerLimitMa();
+  req["brownoutCount"] = (long)getBrownoutCount();
   
   // Wordclock state
   req["brightness"] = ledState.getBrightness();
   req["nightModeActive"] = nightMode.isActive();
+  // Is the face showing the fixed showroom time instead of the time? A clock
+  // went to a customer that way and nothing in the fleet could tell. It is also
+  // what closes the set_sell_mode command (device_commands.h), and the portal
+  // takes its presence as proof that this firmware knows set_brightness,
+  // set_auto_update and set_sell_mode. Never ship the field without the three
+  // kinds, or the kinds without the field.
+  req["sellMode"] = displaySettings.isSellMode();
   // TODO: server expects this field; with the setup wizard removed, hardcoded true.
   // Drop the field once the heartbeat server tolerates its absence.
   req["setupComplete"] = true;

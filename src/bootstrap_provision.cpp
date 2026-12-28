@@ -35,6 +35,7 @@ const BootstrapProduct kBootstrapProducts[] = {
   {"nextgen-mini",         "Wordclock Mini",          "Compact 11x11 grid",       "Wordclock_AP", {"nl"}},
   {"nextgen-30x30",        "Wordclock 30x30",         "11x11 grid, 30x30 cm",     "Wordclock_AP", {"nl"}},
   {"nextgen-50x50",        "Wordclock 50x50",         "11x11 grid, 50x50 cm",     "Wordclock_AP", {"nl", "de"}},
+  {"nextgen-80x40",        "Wordclock 80x40",         "20x6 grid, 80x40 cm",      "Wordclock_AP", {"de"}},
   {"nextgen-logo-55x50",   "Wordclock Logo 55x50",    "11x11 grid + logo strip",  "Wordclock_AP", {"nl"}},
   {"nextgen-logo-105x105", "Wordclock Logo 105x105",  "20x20 grid + logo",        "Wordclock_AP", {"nl"}},
 };

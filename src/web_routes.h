@@ -26,6 +26,7 @@
 #include "update_status.h"
 #endif
 #include "led_controller.h"
+#include "led_power.h"
 #include "led_events.h"
 #include "config.h"
 #include "display_settings.h"
@@ -49,8 +50,6 @@
 
 // References to global variables
 extern WebServer server;
-extern String logBuffer[];
-extern int logIndex;
 extern bool clockEnabled;
 extern bool g_wifiHadCredentialsAtBoot;
 
@@ -62,9 +61,7 @@ static void otaUpdateTask(void* params) {
   logInfo("🧵 OTA update task started");
   set_update_running(true);
   mqtt_publish_update_status(true);
-  setLedsSuspended(true);
   checkForFirmwareUpdate();
-  setLedsSuspended(false);
   set_update_running(false);
   mqtt_publish_update_status(false);
   g_otaTaskHandle = nullptr;
@@ -80,9 +77,7 @@ static void installBootstrapTask(void* /*params*/) {
   logInfo("🧵 Bootstrap re-install task started");
   set_update_running(true);
   mqtt_publish_update_status(true);
-  setLedsSuspended(true);
   bool ok = installProductFirmware("nextgen-bootstrap", "stable");
-  setLedsSuspended(false);
   if (!ok) {
     logError("❌ Bootstrap re-install failed");
     set_update_running(false);
@@ -731,18 +726,7 @@ void setupWebRoutes() {
       logWarn("[API] /log: Auth failed");
       return;
     }
-    String logContent = "";
-    int i = logIndex;
-    int lineCount = 0;
-    for (int count = 0; count < LOG_BUFFER_SIZE; count++) {
-      String line = logBuffer[i];
-      if (line.length() > 0) {
-        logContent += line + "\n";
-        lineCount++;
-      }
-      i = (i + 1) % LOG_BUFFER_SIZE;
-    }
-    server.send(200, "text/plain", logContent);
+    server.send(200, "text/plain", logRecentLines());
   });
 
   server.on("/api/logs", HTTP_GET, []() {
@@ -914,6 +898,13 @@ void setupWebRoutes() {
     doc["sdk"] = ESP.getSdkVersion();
     doc["rssi"] = WiFi.RSSI();
     doc["product_id"] = PRODUCT_ID;
+#if LED_POWER_LIMIT_MA > 0
+    // Power card on the admin page. Absent on a product without a LED budget.
+    doc["led_limit_ma"] = getLedPowerLimitMa();
+    doc["led_limit_max_ma"] = LED_POWER_LIMIT_MA;
+    doc["led_scale_percent"] = getLedPowerScalePercent();
+#endif
+    doc["brownout_count"] = getBrownoutCount();
 #if defined(PRODUCT_VARIANT_MINI)
     doc["product"] = "mini";
 #elif defined(PRODUCT_VARIANT_LOGO)
@@ -1409,6 +1400,7 @@ void setupWebRoutes() {
 
       if (upload.status == UPLOAD_FILE_START) {
         logInfo("📂 Upload started: " + upload.filename);
+        updateQuietBegin();
         if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
           logError("❌ Update.begin() failed");
           Update.printError(Serial);
@@ -1425,9 +1417,14 @@ void setupWebRoutes() {
         logInfo("📥 Upload completed");
         logDebug("Total " + String(Update.size()) + " bytes");
         if (!Update.end(true)) {
-          logError("❌ Update.end() failed");
+          logError(String("❌ Update.end() failed: ") + Update.errorString());
           Update.printError(Serial);
         }
+        updateQuietEnd();
+      } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        Update.abort();
+        updateQuietEnd();
+        logError("❌ Firmware upload aborted");
       }
     }
   );
@@ -1449,6 +1446,7 @@ void setupWebRoutes() {
       HTTPUpload& upload = server.upload();
       if (upload.status == UPLOAD_FILE_START) {
         logInfo("📂 Filesystem upload started: " + upload.filename);
+        updateQuietBegin();
         // Same stale-mount hazard as the OTA fs path: the write below
         // replaces the littlefs partition under the live mount. Quiesce
         // before writing, remount fresh at END or ABORTED.
@@ -1471,6 +1469,7 @@ void setupWebRoutes() {
           logError("❌ Update.end(U_SPIFFS) failed");
           Update.printError(Serial);
         }
+        updateQuietEnd();
         if (!FS_IMPL.begin(false)) {
           logError("❌ Filesystem remount after upload failed");
         }
@@ -1479,6 +1478,7 @@ void setupWebRoutes() {
         logDebug("Filesystem total " + String(Update.size()) + " bytes");
       } else if (upload.status == UPLOAD_FILE_ABORTED) {
         Update.abort();
+        updateQuietEnd();
         FS_IMPL.begin(false);
         logResumeFileSink();
         logError("❌ Filesystem upload aborted");
@@ -1503,7 +1503,7 @@ void setupWebRoutes() {
       nullptr,
       1,
       &g_otaTaskHandle,
-      tskNO_AFFINITY
+      ARDUINO_RUNNING_CORE  // core 0 holds Wi-Fi and the watched idle task
     );
     if (ok != pdPASS) {
       set_update_running(false);
@@ -1536,7 +1536,7 @@ void setupWebRoutes() {
       nullptr,
       1,
       &g_otaTaskHandle,
-      tskNO_AFFINITY
+      ARDUINO_RUNNING_CORE  // core 0 holds Wi-Fi and the watched idle task
     );
     if (ok != pdPASS) {
       g_otaTaskHandle = nullptr;

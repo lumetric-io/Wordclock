@@ -93,6 +93,11 @@ public:
         size_t pos = data_.find(ch);
         return pos == std::string::npos ? -1 : static_cast<int>(pos);
     }
+
+    int indexOf(const char* needle) const {
+        size_t pos = data_.find(needle ? needle : "");
+        return pos == std::string::npos ? -1 : static_cast<int>(pos);
+    }
     
     String substring(size_t start) const {
         if (start >= data_.length()) return String("");

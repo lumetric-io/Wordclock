@@ -268,6 +268,10 @@ From `web_routes.h:857`:
 | `sdk` | string | ESP-IDF SDK version |
 | `rssi` | number | Wi-Fi RSSI (dBm) |
 | `product_id` | string | `PRODUCT_ID` compile constant |
+| `led_limit_ma` | number | LED current budget in force (mA); lowered after every brownout reset, normal again after a power cycle. Absent on products without a budget |
+| `led_limit_max_ma` | number | The product's normal budget (mA). Absent like `led_limit_ma` |
+| `led_scale_percent` | number | What the budget left of the set brightness in the last frame, `100` = not dimmed. Absent like `led_limit_ma` |
+| `brownout_count` | number | Brownout resets since the power was last switched on |
 | `product` | string | `mini` \| `logo` \| `nextgen` (variant), else `product_id` |
 | `hardware_id` | string | ESP32 only |
 | `device_id` | string | Fleet device id (ESP32 only) |

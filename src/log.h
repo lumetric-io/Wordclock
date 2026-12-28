@@ -48,6 +48,9 @@ void logFlushFile();
 void logPauseFileSink();
 void logResumeFileSink();
 String logLatestFilePath();
+
+// The last LOG_BUFFER_SIZE lines, oldest first.
+String logRecentLines();
 void logRewriteUnsynced();
 
 // File sink health, reported on the heartbeat. See src/log_sink_health.h for
