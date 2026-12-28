@@ -528,7 +528,7 @@ CT 101 and is not part of any merge.
 finding in the fleet watch. Today nothing alerts on it; the overview only
 marks the clock.
 
-## Fleet command `check_update`: server half live, firmware on `early`
+## Fleet command `check_update`: run on a real clock, firmware on `early`
 
 Surfaced 2026-12-24. The clock that was moved to `early` to try the release
 above kept its old firmware: a clock looks at its channel when it starts and
@@ -543,11 +543,13 @@ from 9 to 10, and the tests (`test_device_commands`, `test_update_status`).
 It is on both release lines since 2026-12-28 (`fix/led-current-limit-26.08.27`
 and `fix/ota-staged-update-80x40`, both pushed) and published from them that
 day, on Ron's word, as `26.12.28-rc.1` on `early`: `nextgen-50x50` on its
-`gen2` track, `nextgen-30x30` and `nextgen-80x40` on the plain one. Firmware
-only: the pages are unchanged, the UI versions stay, and each channel file
-keeps the filesystem pointers it had, so a clock that takes the release does
-not rewrite its filesystem. The native tests pass on both lines with the
-port (361 and 378 cases).
+`gen2` track, `nextgen-30x30` and `nextgen-80x40` on the plain one. That
+evening the 50x50's `gen2/early` moved on to `26.12.28-rc.2`, the same code
+under a new number, for the trial described below. Firmware only: the pages
+are unchanged, the UI versions stay, and each channel file keeps the
+filesystem pointers it had, so a clock that takes the release does not
+rewrite its filesystem. The native tests pass on both lines with the port
+(361 and 378 cases).
 
 In the `lumetric` repo: `portal/sql/037` and `038`, the heartbeat route,
 the command console and the scripts `infra/scripts/p4-18a`, `p4-18b` and
@@ -556,26 +558,36 @@ production schema. Applied on the VPS by Ron: `p4-18a` and `p4-18b` on
 2026-12-24, `p4-18c` after that, confirmed on 2026-12-28. Design and rules:
 `docs/clock-commands.md` over there, "The first action: `check_update`".
 
-**What is left, in this order.**
+**Seen on a real clock, 2026-12-28.** The afternoon of the release Ron moved
+six clocks to `early` from the console (four 50x50, the 30x30 and the 80x40)
+and restarted the first, a 50x50: the new firmware started twelve seconds
+after the restart command, no beat was missed, and every beat since carried
+`updateCheck: current` with an age that counts up with the uptime. Moving a
+clock to the first release that knows the command still takes a restart or a
+night, because the firmware it runs until then does not know the command and
+looks at its new channel at its next start or at 02:00; the other five were
+left to their 02:00 check.
 
-1. Try the command on a real clock: issue it from the console and watch it
-   close. The report half is seen on hardware. The afternoon of the release
-   Ron moved six clocks to `early` from the console (four 50x50, the 30x30
-   and the 80x40) and restarted the first, a 50x50: the new firmware started
-   twelve seconds after the restart command, no beat was missed, and every
-   beat since carries `updateCheck: current` with an age that counts up with
-   the uptime. The handler has only run in native tests: no command has been
-   issued to a clock that knows it yet. Moving a clock to the release still
-   takes a restart or a night, because the firmware it runs until then does
-   not know the command and looks at its new channel at its next start or at
-   02:00; the other five were left to their 02:00 check. The one command
-   issued so far, on 2026-12-28 before the release, to a 30x30 on
-   `26.12.24`, waited with `send_count` 0 as designed and was cancelled.
-2. `stable`, on Ron's word.
+That evening the command itself ran on the same clock. A clock on the newest
+release has nothing to find, so the 50x50's `gen2/early` first moved to
+`26.12.28-rc.2`: the binary differs from rc.1 in 80 bytes (the version, the
+commit, the build time and the checksums), every code section is identical.
+Ron issued `check_update` from the console at 19:50:53 UTC. It went out on
+the 19:51:28 beat, the new firmware started about ten seconds after that
+handover, and the command closed on the 19:52:28 beat, the first one of
+rc.2: `uptime` 50 s, `updateCheck: current` with an age of 47 s, restart
+reason 3, one handover, no beat missed, the filesystem version unchanged.
+
+**What is left.** `stable`, on Ron's word. Not seen on a real clock: a
+commanded check that finds nothing to install (it closes on `updateCheckAge`
+alone, without a restart), a check that ends as `failed` or `blocked`, and
+anything on a 30x30 or an 80x40. The one command issued before the release,
+on 2026-12-28 to a 30x30 on `26.12.24`, waited with `send_count` 0 as
+designed and was cancelled.
 
 **Done.** The three scripts on the VPS: the server half is live. The release
-to `early` on 2026-12-28. `INF-20` in the lumetric backlog tracks what is
-left.
+to `early` on 2026-12-28 and, that evening, the first run of the command on
+a real clock. `INF-20` in the lumetric backlog tracks what is left.
 
 **Keep together.** The portal hands `check_update` only to a clock whose beat
 carries `updateCheck`. The field and the kind ship in the same firmware.
