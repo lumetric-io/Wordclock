@@ -490,7 +490,8 @@ That evening the same code went to `stable` of the 50x50's `gen2` track as
 50x50 clocks followed `gen2/early`, Ron's own and three that belong to
 customers, and all four were moved to `stable` from the console the same
 evening, to take the release at their next check. The 80x40 has no `stable`
-release of this code: its `early` offers rc.1 and its `stable` still offers
+release of this code: its `early` carries it (since 2026-12-28 as
+`26.12.28-rc.1`, which adds `check_update`) and its `stable` still offers
 26.12.23.
 
 The 30x30 is built from the 50x50's release line since 2026-12-25 and so
@@ -527,7 +528,7 @@ CT 101 and is not part of any merge.
 finding in the fleet watch. Today nothing alerts on it; the overview only
 marks the clock.
 
-## Fleet command `check_update`: server half live, firmware on no channel
+## Fleet command `check_update`: server half live, firmware on `early`
 
 Surfaced 2026-12-24. The clock that was moved to `early` to try the release
 above kept its old firmware: a clock looks at its channel when it starts and
@@ -539,9 +540,14 @@ at 02:00, so it took a `reboot` command to make it update. Ron asked for
 now leaves of how it ended (`src/update_status.{h,cpp}`), the heartbeat
 fields `updateCheck` and `updateCheckAge` that carry it, the command cap
 from 9 to 10, and the tests (`test_device_commands`, `test_update_status`).
-It is ported to both release lines on local branches,
-`feat/fleet-check-update-50x50` and `feat/fleet-check-update-80x40`: built
-and tested there, not merged into the lines, not pushed, not published.
+It is on both release lines since 2026-12-28 (`fix/led-current-limit-26.08.27`
+and `fix/ota-staged-update-80x40`, both pushed) and published from them that
+day, on Ron's word, as `26.12.28-rc.1` on `early`: `nextgen-50x50` on its
+`gen2` track, `nextgen-30x30` and `nextgen-80x40` on the plain one. Firmware
+only: the pages are unchanged, the UI versions stay, and each channel file
+keeps the filesystem pointers it had, so a clock that takes the release does
+not rewrite its filesystem. The native tests pass on both lines with the
+port (361 and 378 cases).
 
 In the `lumetric` repo: `portal/sql/037` and `038`, the heartbeat route,
 the command console and the scripts `infra/scripts/p4-18a`, `p4-18b` and
@@ -552,22 +558,21 @@ production schema. Applied on the VPS by Ron: `p4-18a` and `p4-18b` on
 
 **What is left, in this order.**
 
-1. A release to `early` from the two local branches, on Ron's word. The
-   50x50 branch is behind its line, which has taken three version bumps
-   since (50x50 `26.12.24`, then 30x30 `26.12.24-rc.1` and `26.12.24`), so
-   the port has to be moved onto it first. The 30x30 is built from that same
-   line and gets the command with it. Since 2026-12-28 no clock that reports
-   to the portal follows an `early` channel: a release there reaches a clock
-   only once one is moved to it.
-2. Try it on a real clock: issue it from the console and watch it close.
+1. Try it on a real clock: issue it from the console and watch it close.
    Nothing of this has run on hardware. The handler and the report have only
-   run in native tests. The one command issued so far, on 2026-12-28 to a
-   30x30 on `26.12.24`, waited with `send_count` 0 as designed, because that
-   firmware does not report `updateCheck`, and was cancelled.
-3. `stable`, on Ron's word.
+   run in native tests. On the day of the release no clock that reports to
+   the portal followed an `early` channel, so the release reaches a clock
+   only once one is moved there. That first step still takes a restart or a
+   night: the firmware such a clock runs does not know the command, so it
+   looks at its new channel at its next start or at 02:00. From then on its
+   beat carries `updateCheck` and the portal hands the command over. The one
+   command issued so far, on 2026-12-28 before the release, to a 30x30 on
+   `26.12.24`, waited with `send_count` 0 as designed and was cancelled.
+2. `stable`, on Ron's word.
 
-**Done.** The three scripts on the VPS: the server half is live. `INF-20` in
-the lumetric backlog now tracks the firmware release.
+**Done.** The three scripts on the VPS: the server half is live. The release
+to `early` on 2026-12-28. `INF-20` in the lumetric backlog tracks what is
+left.
 
 **Keep together.** The portal hands `check_update` only to a clock whose beat
 carries `updateCheck`. The field and the kind ship in the same firmware.
