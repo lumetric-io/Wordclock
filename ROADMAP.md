@@ -459,7 +459,7 @@ ever sends more than a plain time request, those two texts have to follow
 (`chronolett-website/CLAUDE.md` in the lumetric repo, "What the clock talks
 to").
 
-## Fleet commands for brightness, automatic updates and sell mode: 50x50 on stable, 80x40 on early
+## Fleet commands for brightness, automatic updates and sell mode: 50x50 and 30x30 on stable, 80x40 on early
 
 Surfaced 2026-12-23. Ron asked for three settings to be steerable from the
 fleet portal: brightness, automatic updates on or off, and sell mode on or off.
@@ -493,15 +493,25 @@ evening, to take the release at their next check. The 80x40 has no `stable`
 release of this code: its `early` offers rc.1 and its `stable` still offers
 26.12.23.
 
+The 30x30 is built from the 50x50's release line since 2026-12-25 and so
+carries the same code: `nextgen-30x30-26.12.24-rc.1` on its `early` that day,
+and `nextgen-30x30-26.12.24` on its `stable` since 2026-12-28, on Ron's word
+both times. It has no track of its own: the existing `stable.json` was moved,
+with `fs_manifest_url` left on the 26.08.27 image and the new pages offered
+in `fs_manifest_url_verified`, and with a flash kit next to the version. The
+one 30x30 in the fleet list took rc.1 from 26.08.27 that way on 2026-12-25
+and ran it for three days without a restart before the release went to
+`stable`.
+
 **What is left, in this order.**
 
 1. Try the other two kinds on a real clock from the console.
    `set_auto_update` and `set_sell_mode` have only run in native tests, and
    nothing has been seen on an 80x40. The clock's beat has to carry
-   `sellMode`: the portal offers the three kinds only then. A 50x50 on
-   `26.12.24` does, an 80x40 only while it follows `early`.
-2. `stable` for the 80x40, on Ron's word. Other products (mini, 30x30, the
-   logo clocks, the legacy line) are not planned.
+   `sellMode`: the portal offers the three kinds only then. A 50x50 or a
+   30x30 on `26.12.24` does, an 80x40 only while it follows `early`.
+2. `stable` for the 80x40, on Ron's word. Other products (mini, the logo
+   clocks, the legacy line) are not planned.
 
 **Keep together.** The portal takes a beat that carries `sellMode` as proof
 that the firmware knows the three kinds. The field and the kinds therefore
