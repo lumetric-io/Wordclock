@@ -45,8 +45,10 @@ uint32_t logBytesOnDisk() {
 #include <Preferences.h>
 #include <time.h>
 #include <stdlib.h>
+#include <vector>
 #include "fs_compat.h"
 #include "log_sink_health.h"
+#include "log_retention.h"
 
 LogLevel LOG_LEVEL = DEFAULT_LOG_LEVEL;
 
@@ -108,6 +110,33 @@ static void ensureLogDirectory() {
   }
 }
 
+// Deletes that failed since the last time this was written to a log file. The
+// prune runs inside log(), so it cannot log anything itself.
+static uint32_t failedLogDeletes = 0;
+
+static String makeLogPrefix(int level);
+
+// Removes the files in /logs that match. Collects first and deletes after the
+// directory is closed: removing entries while walking it can skip some.
+template <typename Predicate>
+static void removeLogFiles(Predicate shouldRemove) {
+  std::vector<String> paths;
+  File dir = FS_IMPL.open("/logs");
+  if (!dir) return;
+  while (true) {
+    File entry = dir.openNextFile();
+    if (!entry) break;
+    if (!entry.isDirectory() && shouldRemove(entry)) {
+      paths.push_back(logFilePath(entry.name()));
+    }
+    entry.close();
+  }
+  dir.close();
+  for (const String& path : paths) {
+    if (!FS_IMPL.remove(path)) failedLogDeletes++;
+  }
+}
+
 static void ensureLogFile() {
   if (!fileSinkConfigured) return;
   String tag = determineLogTag();
@@ -119,39 +148,11 @@ static void ensureLogFile() {
     closeLogFile();
     ensureLogDirectory();
     // Cleanup old logs before opening new file
-    File dir = FS_IMPL.open("/logs");
-    if (dir) {
-      time_t now = time(nullptr);
-      const time_t cutoff = (LOG_RETENTION_DAYS > 0) ? now - (LOG_RETENTION_DAYS * 86400UL) : 0;
-      while (true) {
-        File entry = dir.openNextFile();
-        if (!entry) break;
-        if (!entry.isDirectory()) {
-          String name = entry.name();
-          if (name.startsWith("/")) name = name.substring(1);
-          if (name.startsWith("logs/")) name = name.substring(5);
-          bool removeFile = false;
-          if (name.startsWith("unsynced")) {
-            // Remove unsynced logs older than 1 day
-            if (entry.getLastWrite() > 0 && now >= 86400UL && (now - entry.getLastWrite()) > 86400UL) {
-              removeFile = true;
-            }
-          } else if (cutoff > 0 && entry.getLastWrite() > 0) {
-            if (entry.getLastWrite() < cutoff) {
-              removeFile = true;
-            }
-          }
-          if (removeFile) {
-            String full = entry.name();
-            entry.close();
-            FS_IMPL.remove(full);
-            continue;
-          }
-        }
-        entry.close();
-      }
-      dir.close();
-    }
+    const time_t now = time(nullptr);
+    removeLogFiles([now](File& entry) {
+      const bool unsynced = logFilePath(entry.name()).startsWith("/logs/unsynced");
+      return logFileExpired(unsynced, entry.getLastWrite(), now, LOG_RETENTION_DAYS);
+    });
     String path = String("/logs/") + tag + ".log";
     logFile = FS_IMPL.open(path, "a");
     if (!logFile) {
@@ -168,6 +169,13 @@ static void ensureLogFile() {
     }
     currentLogTag = tag;
     sinkHealth.noteSuccess();
+    if (failedLogDeletes > 0) {
+      // Straight to the file, past the level filter: nothing else shows that
+      // the disk is filling up.
+      logFile.print(makeLogPrefix(LOG_LEVEL_WARN) + "Could not delete " +
+                    String(failedLogDeletes) + " old log file(s)\n");
+      failedLogDeletes = 0;
+    }
   }
 }
 
@@ -304,20 +312,7 @@ void initLogSettings() {
 }
 
 static void wipeLogsDirectory() {
-  File dir = FS_IMPL.open("/logs");
-  if (!dir) return;
-  while (true) {
-    File entry = dir.openNextFile();
-    if (!entry) break;
-    if (!entry.isDirectory()) {
-      String full = entry.name();
-      entry.close();
-      FS_IMPL.remove(full);
-    } else {
-      entry.close();
-    }
-  }
-  dir.close();
+  removeLogFiles([](File&) { return true; });
 }
 
 void logEnableFileSink() {
@@ -442,6 +437,12 @@ void logRewriteUnsynced() {
   // Only run if time is valid and the unsynced log exists
   if (now < 1640995200) return;
   if (!FS_IMPL.exists(UNSYNCED)) return;
+
+  // The sink may still have this very file open, and an open file cannot be
+  // removed. The next log line opens the dated file.
+  closeLogFile();
+  logFile = File();
+  currentLogTag = "";
 
   File in = FS_IMPL.open(UNSYNCED, "r");
   if (!in) return;

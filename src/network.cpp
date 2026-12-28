@@ -16,6 +16,7 @@
 #include "led_controller.h"
 #include "secrets.h"
 #include "system_utils.h"
+#include "portal_reconnect_gate.h"
 
 extern bool clockEnabled;
 extern bool g_wifiHadCredentialsAtBoot;
@@ -37,6 +38,7 @@ static const unsigned long WIFI_RECONNECT_WINDOW_MS   = 10000; // 10s active sca
 static unsigned long disconnectedSinceMs = 0; // millis() when WiFi first became unavailable
 #if WIFI_MANAGER_ENABLED
 static bool g_wifiManagerStarted = false;
+static PortalReconnectGate g_portalReconnectGate;
 #endif
 
 void stopWiFiForBleProvisioning() {
@@ -268,6 +270,9 @@ void processNetwork() {
     ledEventStop(LedEvent::WifiManagerPortal);
     ledEventStop(LedEvent::WifiDisconnected);
     g_wifiManagerStarted = false;
+#if WIFI_MANAGER_ENABLED
+    g_portalReconnectGate.reset();
+#endif
   } else if (!connected && g_wifiConnected) {
     logWarn("⚠️ WiFi connection lost.");
     ledEventStart(LedEvent::WifiDisconnected);
@@ -299,31 +304,30 @@ void processNetwork() {
     //   esp_wifi_disconnect() which resets the 15s internal retry timer, causing a
     //   reconnect-storm when auto-reconnect is also running.
     //
-    // Portal IS active (AP+STA mode): WiFiManager suppresses setAutoReconnect, and
-    //   WiFi.begin() (no args) is a no-op — WiFi is already started (esp_wifi_start() does
-    //   nothing when the driver is running). WiFi.reconnect() must be used instead: it
-    //   explicitly calls esp_wifi_disconnect() + esp_wifi_connect() on the STA interface
-    //   without affecting the AP. No reconnect-storm here because WiFiManager has suppressed
-    //   auto-reconnect.
+    // Portal IS active: startConfigPortal() switches the STA interface OFF when it is not
+    //   connected (WiFiManager, _disableSTAConn), so the clock is a bare access point.
+    //   WiFi.reconnect() returns false without doing anything in that mode, which is how
+    //   clocks used to stay offline until a power cycle once the portal had opened.
+    //   WiFi.begin() enables STA again next to the AP and connects with the stored
+    //   credentials. Someone using the portal gets priority, see portal_reconnect_gate.h.
     //
     // After each attempt, stop the active scan after WIFI_RECONNECT_WINDOW_MS to prevent
     // the WiFi stack from scanning indefinitely, which causes LED flickering via DMA contention.
-    if (reconnectWindowStartMs != 0 && now - reconnectWindowStartMs >= WIFI_RECONNECT_WINDOW_MS) {
+    bool mayReconnect = true;
+#if WIFI_MANAGER_ENABLED
+    if (g_wifiManagerStarted) {
+      mayReconnect = g_portalReconnectGate.allows(WiFi.softAPgetStationNum(), now);
+    }
+#endif
+    if (reconnectWindowStartMs != 0 &&
+        (!mayReconnect || now - reconnectWindowStartMs >= WIFI_RECONNECT_WINDOW_MS)) {
       WiFi.disconnect(false); // stop active scan; credentials are preserved
       reconnectWindowStartMs = 0;
     }
-    if (lastReconnectAttemptMs == 0 || now - lastReconnectAttemptMs >= WIFI_RECONNECT_INTERVAL_MS) {
+    if (mayReconnect &&
+        (lastReconnectAttemptMs == 0 || now - lastReconnectAttemptMs >= WIFI_RECONNECT_INTERVAL_MS)) {
       logInfo("🔄 Attempting WiFi reconnect...");
-#if WIFI_MANAGER_ENABLED
-      if (g_wifiManagerStarted) {
-        // Portal active in AP+STA mode: WiFi.begin() is a no-op; use reconnect() instead.
-        WiFi.reconnect();
-      } else {
-        WiFi.begin(); // begin() reuses stored credentials without disconnecting first
-      }
-#else
-      WiFi.begin();
-#endif
+      WiFi.begin(); // reuses stored credentials, and enables STA if the portal switched it off
       lastReconnectAttemptMs = now;
       reconnectWindowStartMs = now;
     }
