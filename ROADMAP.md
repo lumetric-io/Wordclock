@@ -627,6 +627,67 @@ it.
 **CLAUDE.md.** Updated on 2026-12-24 for the ninth kind. As noted above, that
 file is not tracked and exists only in the checkout on CT 101.
 
+## `main` holds the release lines since 2026-12-28, `develop` does not
+
+Ron, 2026-12-28: confident that the early releases can go to `stable` the
+next day, and so everything in them goes to `main`, for nextgen and legacy.
+Done that evening:
+
+- `fix/ota-staged-update-80x40` into `main`. `main` was an ancestor of the
+  line, so the tree after that merge was the tree of `nextgen-80x40-26.12.28-rc.1`.
+- `fix/led-current-limit-26.08.27` into `main` (`8e2694d`). Its fixes had
+  been cherry-picked onto the 80x40 line, so this merge added only what the
+  50x50 line alone had: the channel track (`channelFilePath()`,
+  `OTA_CHANNEL_TRACK "gen2"`) and the version lines of the 50x50 and the
+  30x30. Three conflicts, all resolved to the side of the line.
+- `fix/wifi-portal-reconnect-legacy` into `legacy-main` (`fca251d`), again
+  with `legacy-main` as an ancestor: the tree of the `26.12.24` releases.
+
+Checked on the merged `main` before the push: 381 native tests, and all
+seven product environments build.
+
+**`main` is no longer an ancestor of `develop`.** The rule "`develop` goes
+to `main` in one go" cannot be followed until `main` has been brought into
+`develop`. Nothing was merged the other way: `develop` builds for the signed
+host, and none of that has been on a clock in the field.
+
+**In `main`, not in `develop`.** The LED current limit with the fade and the
+brownout safety net (`led_power.h`, `led_fade.h`), `ledLimitMa` and
+`brownoutCount` on the heartbeat and the power card on the admin page.
+Everything under update safety: the read-back check of a filesystem, the
+quiet supply while flash is written, the download that gives up after 20 s,
+the staged filesystem with `finishStagedFilesystem()`, the emergency brake
+(`update_policy.h`). The lock that keeps two tasks out of one log file. The
+channel track. The 2000 mA cap of the 80x40.
+
+**In `develop`, not in `main`.** Everything merged after the 80x40 dev.1
+tag that was not carried to the lines: route protection and the Wi-Fi portal
+lockdown (F1), the signing keys and the signed-update path (F3), the flash
+kit and the flash self-test, the filesystem retry guard, and this roadmap as
+it stands. The bump of bootstrap to `26.12.04`, which is what the factory
+runs, is among them: one commit past the dev.1 tag.
+
+**On both sides, as separate commits.** Wi-Fi coming back while the portal is
+open, log files actually deleted, sell mode off at every start, the fleet
+commands for the owner's settings and `check_update`.
+
+**What bringing `main` into `develop` takes.** A trial merge on 2026-12-28
+stops on seven files: `products/nextgen-50x50/product_config.h`,
+`src/device_commands.cpp`, `src/log.cpp`, `src/network.cpp`,
+`src/ota_updater.cpp`, `src/ota_updater.h` and `src/web_routes.h`. The hard
+one is `ota_updater.cpp`: `develop` rewrote the update path for signed
+artifacts, the lines rewrote it for the staged filesystem, and the result has
+to do both. Not started.
+
+**Until then.** Releases for the fleet on ota2 are built from the lines or
+from `main`, never from `develop`. A 50x50 or 30x30 built from `main` is not
+the binary of the December releases: `main` also holds what landed between
+`26.08.27` and 2026-12-02 (the `factory` language source, the German rules
+in a shared file, two page fixes), which the 50x50 line never had. Its pages
+differ too, so such a release needs a new `UI_VERSION` and with it a
+filesystem update. A promotion of an rc to `stable` with the same code is
+therefore still built from the line.
+
 ## Security hardening — full-repo review findings
 
 Surfaced 2026-07-04 from a full firmware security review. The device's whole
