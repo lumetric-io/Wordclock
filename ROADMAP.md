@@ -583,10 +583,28 @@ It went out on the 19:59:28 beat and closed on the 20:00:28 beat without a
 restart (`uptime` 470 s, then 530 s), on `updateCheckAge` alone: 59 s against
 a handover that was 60.05 s old.
 
+In the night of 2026-12-29 the other five reached their 02:00 check. Four
+took the rc and restarted between 01:00:11 and 01:00:16 UTC: two 50x50 from
+`26.12.24` to `26.12.28-rc.2`, the 30x30 from `26.12.24` and the 80x40 from
+`26.12.23` to `26.12.28-rc.1`. Each has reported `updateCheck: current`
+since, with restart reason 3, no brownout counted and the filesystem version
+unchanged. It is the first time this firmware runs on a 30x30 and on an
+80x40. The fifth, a 50x50, stayed on `26.12.24` without a restart. Its
+connection has been poor since 2026-12-25: about one beat in five fails and
+the others arrive 5 to 20 s later than they used to. Around 02:00 the beat
+before the check failed and the free heap dropped by 4.8 kB for good, which
+fits the log file being opened for a first error line, so the check most
+likely ran and failed; `26.12.24` does not report the outcome yet. The
+nightly check is one try per night: `runtimeHandleWordclockLoop()` notes the
+time whatever the outcome, and only inside the check does a download get
+three attempts. A clock on a bad link therefore stays behind until another
+night or a restart. Trying a failed nightly check again after a while would
+close that; not built, not asked.
+
 **What is left.** `stable`, on Ron's word. Not seen on a real clock: a check
-that ends as `failed` or `blocked`, and anything on a 30x30 or an 80x40. The
-one command issued before the release, on 2026-12-28 to a 30x30 on
-`26.12.24`, waited with `send_count` 0 as designed and was cancelled.
+that ends as `failed` or `blocked`, and the command itself on a 30x30 or an
+80x40. The one command issued before the release, on 2026-12-28 to a 30x30
+on `26.12.24`, waited with `send_count` 0 as designed and was cancelled.
 
 **From the second trial: a grace in the portal's rule, live since
 2026-12-28.** `updateCheckAgeSeconds()` reports the difference of two
